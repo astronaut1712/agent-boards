@@ -1,0 +1,464 @@
+//! Codex CLI.
+//!
+//! * `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<local time>-<thread id>.jsonl` — one file per
+//!   thread. The first line is `session_meta` (id, cwd, cli_version, git); then `turn_context`,
+//!   `event_msg` (task_started / task_complete / token_count / ...) and `response_item` records.
+//!   Sub-agent threads (spawned agents, auto-review "guardian") have their own rollout whose
+//!   `session_meta` carries `parent_thread_id` / `source.subagent`.
+//! * `$CODEX_HOME/session_index.jsonl` — thread names.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
+use serde_json::Value;
+
+use super::{Candidate, ProcCtx, assign_by_time, by_cwd};
+use crate::jsonl::{Follower, first_line};
+use crate::model::{
+    SUBAGENT_LINGER_SECS, SUBAGENT_STALE_SECS, SessionInfo, SubAgent, Turn, sort_subagents,
+};
+use crate::util::{self, content_text, describe_tool, later, parse_ts, str_field};
+
+pub struct Codex {
+    home: PathBuf,
+    metas: HashMap<PathBuf, Option<Meta>>,
+    rollouts: HashMap<PathBuf, Rollout>,
+    index: Follower,
+    names: HashMap<String, String>,
+}
+
+#[derive(Clone)]
+struct Meta {
+    id: Option<String>,
+    cwd: Option<PathBuf>,
+    created: Option<DateTime<Utc>>,
+    /// Thread spawned by another thread (sub-agent, auto-review).
+    is_sub: bool,
+    parent: Option<String>,
+    sub_name: Option<String>,
+}
+
+struct Rollout {
+    follower: Follower,
+    state: State,
+}
+
+#[derive(Default)]
+struct State {
+    id: Option<String>,
+    version: Option<String>,
+    git_branch: Option<String>,
+    model: Option<String>,
+    approval_policy: Option<String>,
+    last_ts: Option<DateTime<Utc>>,
+    turn: Turn,
+    turn_since: Option<DateTime<Utc>>,
+    pending: Vec<(String, String)>,
+    last_prompt: Option<String>,
+    last_reply: Option<String>,
+    context_tokens: Option<u64>,
+    context_window: Option<u64>,
+    total_tokens: Option<u64>,
+}
+
+impl Codex {
+    pub fn new() -> Self {
+        let home = util::env_dir("CODEX_HOME", ".codex");
+        Self {
+            index: Follower::new(home.join("session_index.jsonl")),
+            home,
+            metas: HashMap::new(),
+            rollouts: HashMap::new(),
+            names: HashMap::new(),
+        }
+    }
+
+    pub fn sessions(&mut self, procs: &[ProcCtx]) -> HashMap<u32, SessionInfo> {
+        if procs.is_empty() {
+            self.rollouts.clear();
+            return HashMap::new();
+        }
+        self.refresh_names();
+
+        let oldest = procs
+            .iter()
+            .map(|p| p.started)
+            .min()
+            .unwrap_or_else(Utc::now);
+        // `codex resume` appends to an old rollout, possibly in an old date directory.
+        let resumed = procs
+            .iter()
+            .any(|p| p.args.iter().any(|a| a == "resume" || a == "fork"));
+        let since = if resumed {
+            None
+        } else {
+            Some(oldest.with_timezone(&Local).date_naive() - Duration::days(1))
+        };
+
+        let mut files: Vec<(PathBuf, DateTime<Utc>)> = Vec::new();
+        for dir in day_dirs(&self.home.join("sessions"), since) {
+            for f in util::read_dir(&dir) {
+                let is_rollout = f.extension().is_some_and(|e| e == "jsonl")
+                    && util::file_name(&f).starts_with("rollout-");
+                if !is_rollout {
+                    continue;
+                }
+                if let Some(m) = util::mtime(&f)
+                    && m + Duration::seconds(5) >= oldest
+                {
+                    files.push((f, m));
+                }
+            }
+        }
+
+        let mut paths: HashMap<u32, PathBuf> = HashMap::new();
+        for (cwd, group) in by_cwd(procs) {
+            let items: Vec<Candidate<PathBuf>> = files
+                .iter()
+                .filter_map(|(f, modified)| {
+                    let meta = self.meta(f)?;
+                    // Sub-agent threads share the cwd but are never the main session.
+                    (meta.cwd.as_deref() == Some(cwd) && !meta.is_sub).then(|| Candidate {
+                        key: f.clone(),
+                        created: meta.created.unwrap_or(*modified),
+                        modified: *modified,
+                    })
+                })
+                .collect();
+            let starts: Vec<(u32, DateTime<Utc>)> =
+                group.iter().map(|p| (p.pid, p.started)).collect();
+            paths.extend(assign_by_time(&starts, &items));
+        }
+
+        for path in paths.values() {
+            self.refresh_rollout(path);
+        }
+
+        // Sub-agent threads (spawned agents, auto-review) point at their parent thread.
+        let now = Utc::now();
+        let mut subs_by_parent: HashMap<String, Vec<(PathBuf, DateTime<Utc>, Meta)>> =
+            HashMap::new();
+        for (f, modified) in &files {
+            if let Some(meta) = self.meta(f)
+                && let Some(parent) = meta.parent.clone()
+                && (now - *modified).num_seconds() <= SUBAGENT_STALE_SECS
+            {
+                subs_by_parent
+                    .entry(parent)
+                    .or_default()
+                    .push((f.clone(), *modified, meta));
+            }
+        }
+        let mut live: HashSet<PathBuf> = paths.values().cloned().collect();
+        let mut out = HashMap::new();
+        for (pid, path) in &paths {
+            let Some(s) = self.rollouts.get(path).map(|r| &r.state) else {
+                continue;
+            };
+            let title = s.id.as_ref().and_then(|id| self.names.get(id)).cloned();
+            let mut info = s.info(path, title);
+            let candidates =
+                s.id.as_ref()
+                    .and_then(|id| subs_by_parent.get(id))
+                    .cloned()
+                    .unwrap_or_default();
+            for (f, modified, meta) in candidates {
+                let st = &self.refresh_rollout(&f).state;
+                let running = st.turn.in_flight();
+                if !running && (now - modified).num_seconds() > SUBAGENT_LINGER_SECS {
+                    continue;
+                }
+                live.insert(f.clone());
+                info.subagents.push(SubAgent {
+                    id: meta.id.clone().unwrap_or_default(),
+                    name: meta.sub_name.clone().unwrap_or_else(|| "sub-agent".into()),
+                    task: st.last_prompt.clone(),
+                    running,
+                    failed: matches!(st.turn, Turn::Failed(_)),
+                    activity: st.turn.describe(),
+                    turn: st.turn.clone(),
+                    started_at: meta.created,
+                    last_activity: Some(later(st.last_ts, Some(modified)).unwrap_or(modified)),
+                });
+            }
+            sort_subagents(&mut info.subagents);
+            out.insert(*pid, info);
+        }
+        self.rollouts.retain(|p, _| live.contains(p));
+        self.metas.retain(|p, _| files.iter().any(|(f, _)| f == p));
+        out
+    }
+
+    fn refresh_rollout(&mut self, path: &Path) -> &Rollout {
+        let rollout = self
+            .rollouts
+            .entry(path.to_path_buf())
+            .or_insert_with(|| Rollout {
+                follower: Follower::new(path),
+                state: State::default(),
+            });
+        rollout.refresh();
+        rollout
+    }
+
+    fn meta(&mut self, path: &Path) -> Option<Meta> {
+        self.metas
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                let v = first_line(path)?;
+                let payload = v.get("payload")?;
+                let sub_source = payload.get("source").and_then(|s| s.get("subagent"));
+                let thread_source = str_field(payload, "thread_source");
+                let parent = str_field(payload, "parent_thread_id")
+                    .or_else(|| {
+                        sub_source
+                            .and_then(|s| s.get("thread_spawn"))
+                            .and_then(|t| str_field(t, "parent_thread_id"))
+                    })
+                    .map(str::to_owned);
+                let sub_name = str_field(payload, "agent_nickname")
+                    .or_else(|| str_field(payload, "agent_role"))
+                    .map(str::to_owned)
+                    .or_else(|| match sub_source? {
+                        Value::String(s) => Some(s.clone()),
+                        Value::Object(m) => m
+                            .get("other")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .or_else(|| m.keys().find(|k| *k != "thread_spawn").cloned()),
+                        _ => None,
+                    })
+                    .or_else(|| thread_source.filter(|t| *t != "user").map(str::to_owned));
+                Some(Meta {
+                    id: str_field(payload, "id").map(str::to_owned),
+                    cwd: str_field(payload, "cwd").map(PathBuf::from),
+                    created: payload
+                        .get("timestamp")
+                        .and_then(parse_ts)
+                        .or_else(|| v.get("timestamp").and_then(parse_ts)),
+                    is_sub: parent.is_some()
+                        || sub_source.is_some()
+                        || thread_source.is_some_and(|t| t != "user"),
+                    parent,
+                    sub_name,
+                })
+            })
+            .clone()
+    }
+
+    fn refresh_names(&mut self) {
+        let Ok(batch) = self.index.poll() else { return };
+        if batch.reset {
+            self.names.clear();
+        }
+        for v in batch.values {
+            if let (Some(id), Some(name)) = (str_field(&v, "id"), str_field(&v, "thread_name")) {
+                self.names.insert(id.to_owned(), name.to_owned());
+            }
+        }
+    }
+}
+
+/// `sessions/YYYY/MM/DD` directories, optionally only those on or after `since`.
+fn day_dirs(root: &Path, since: Option<NaiveDate>) -> Vec<PathBuf> {
+    let num = |p: &Path| util::file_name(p).parse::<u32>().ok();
+    let mut out = Vec::new();
+    for y in util::read_dir(root) {
+        let Some(year) = num(&y) else { continue };
+        for m in util::read_dir(&y) {
+            let Some(month) = num(&m) else { continue };
+            for d in util::read_dir(&m) {
+                let Some(day) = num(&d) else { continue };
+                let date = NaiveDate::from_ymd_opt(year as i32, month, day);
+                if since.is_none_or(|s| date.is_none_or(|date| date >= s)) {
+                    out.push(d);
+                }
+            }
+        }
+    }
+    out
+}
+
+impl Rollout {
+    fn refresh(&mut self) {
+        let Ok(batch) = self.follower.poll() else {
+            return;
+        };
+        if batch.reset {
+            self.state = State::default();
+        }
+        for v in &batch.values {
+            self.state.apply(v);
+        }
+    }
+}
+
+impl State {
+    fn info(&self, path: &Path, title: Option<String>) -> SessionInfo {
+        SessionInfo {
+            id: self.id.clone(),
+            title,
+            model: self.model.clone(),
+            version: self.version.clone(),
+            git_branch: self.git_branch.clone(),
+            log_path: Some(path.to_path_buf()),
+            last_activity: self.last_ts,
+            turn: self.turn.clone(),
+            turn_since: self.turn_since,
+            last_prompt: self.last_prompt.clone(),
+            last_reply: self.last_reply.clone(),
+            context_tokens: self.context_tokens,
+            context_window: self.context_window,
+            total_tokens: self.total_tokens,
+            // Approval prompts are not written to the rollout, so a stalled tool call may be one.
+            infer_approval: self.approval_policy.as_deref() != Some("never"),
+            ..Default::default()
+        }
+    }
+
+    fn apply(&mut self, v: &Value) {
+        let ts = v.get("timestamp").and_then(parse_ts);
+        self.last_ts = later(self.last_ts, ts);
+        let p = &v["payload"];
+        match str_field(v, "type") {
+            Some("session_meta") => {
+                self.id = str_field(p, "id").map(str::to_owned);
+                self.version = str_field(p, "cli_version").map(str::to_owned);
+                self.git_branch = p
+                    .get("git")
+                    .and_then(|g| str_field(g, "branch"))
+                    .map(str::to_owned);
+            }
+            Some("turn_context") => {
+                if let Some(m) = str_field(p, "model") {
+                    self.model = Some(m.to_owned());
+                }
+                if let Some(a) = str_field(p, "approval_policy") {
+                    self.approval_policy = Some(a.to_owned());
+                }
+            }
+            Some("event_msg") => self.on_event(p, ts),
+            Some("response_item") => self.on_item(p, ts),
+            _ => {}
+        }
+    }
+
+    fn on_event(&mut self, p: &Value, ts: Option<DateTime<Utc>>) {
+        match str_field(p, "type") {
+            Some("task_started" | "turn_started") => {
+                self.turn = Turn::Thinking;
+                self.turn_since = ts;
+                self.pending.clear();
+                if let Some(w) = p.get("model_context_window").and_then(Value::as_u64) {
+                    self.context_window = Some(w);
+                }
+            }
+            Some("task_complete" | "turn_complete") => {
+                if let Some(m) = str_field(p, "last_agent_message") {
+                    self.last_reply = Some(m.to_owned());
+                }
+                self.finish(ts);
+            }
+            Some("turn_aborted") => self.finish(ts),
+            Some("error") => {
+                self.turn = Turn::Failed(str_field(p, "message").unwrap_or("error").to_owned());
+                self.turn_since = ts;
+                self.pending.clear();
+            }
+            Some("exec_approval_request" | "apply_patch_approval_request") => {
+                let what = p
+                    .get("command")
+                    .map(|c| describe_tool("approve", Some(&serde_json::json!({ "command": c }))))
+                    .unwrap_or_else(|| "approval".into());
+                self.turn = Turn::Input(what);
+                self.turn_since = ts;
+            }
+            Some("request_user_input" | "elicitation_request") => {
+                self.turn = Turn::Input("question".into());
+                self.turn_since = ts;
+            }
+            Some("user_message") => {
+                if let Some(m) = str_field(p, "message") {
+                    self.last_prompt = Some(m.to_owned());
+                }
+            }
+            Some("agent_message") => {
+                if let Some(m) = str_field(p, "message") {
+                    self.last_reply = Some(m.to_owned());
+                }
+            }
+            Some("token_count") => {
+                let info = &p["info"];
+                if let Some(n) = info["last_token_usage"]["input_tokens"].as_u64() {
+                    self.context_tokens = Some(n);
+                }
+                if let Some(w) = info["model_context_window"].as_u64() {
+                    self.context_window = Some(w);
+                }
+                if let Some(t) = info["total_token_usage"]["total_tokens"].as_u64() {
+                    self.total_tokens = Some(t);
+                }
+            }
+            Some("thread_settings_applied") => {
+                let s = &p["thread_settings"];
+                if let Some(m) = str_field(s, "model") {
+                    self.model = Some(m.to_owned());
+                }
+                if let Some(a) = str_field(s, "approval_policy") {
+                    self.approval_policy = Some(a.to_owned());
+                }
+            }
+            Some("item_completed") => {
+                let item = &p["item"];
+                let text = content_text(&item["content"]);
+                match str_field(item, "type") {
+                    Some("UserMessage") => self.last_prompt = text.or(self.last_prompt.take()),
+                    Some("AgentMessage") => self.last_reply = text.or(self.last_reply.take()),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_item(&mut self, p: &Value, ts: Option<DateTime<Utc>>) {
+        match str_field(p, "type") {
+            Some("function_call" | "custom_tool_call" | "local_shell_call") => {
+                let name = str_field(p, "name").unwrap_or("shell");
+                let args = p
+                    .get("arguments")
+                    .or_else(|| p.get("input"))
+                    .or_else(|| p.get("action"));
+                let id = str_field(p, "call_id").unwrap_or_default().to_owned();
+                self.pending.push((id, describe_tool(name, args)));
+                if !matches!(self.turn, Turn::Input(_)) {
+                    self.in_flight(ts);
+                }
+            }
+            Some(
+                "function_call_output" | "custom_tool_call_output" | "local_shell_call_output",
+            ) => {
+                if let Some(id) = str_field(p, "call_id") {
+                    self.pending.retain(|(pid, _)| pid != id);
+                }
+                self.in_flight(ts);
+            }
+            _ => {}
+        }
+    }
+
+    fn in_flight(&mut self, ts: Option<DateTime<Utc>>) {
+        self.turn = match self.pending.last() {
+            Some((_, desc)) => Turn::Tool(desc.clone()),
+            None => Turn::Thinking,
+        };
+        self.turn_since = ts;
+    }
+
+    fn finish(&mut self, ts: Option<DateTime<Utc>>) {
+        self.turn = Turn::Idle;
+        self.turn_since = ts;
+        self.pending.clear();
+    }
+}

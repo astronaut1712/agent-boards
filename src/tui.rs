@@ -1,0 +1,1878 @@
+//! Interactive dashboard: an animated board of agent cards, or a compact table.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::thread;
+use std::time::{Duration as StdDuration, Instant};
+
+use anyhow::{Result, bail};
+use chrono::{Local, Utc};
+use ratatui::DefaultTerminal;
+use ratatui::Frame;
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Cell, Clear, Paragraph, Row, Table, TableState};
+use unicode_width::UnicodeWidthStr;
+
+use crate::board::{self, Card, Fx, Sample};
+use crate::charts;
+use crate::collector::{Collector, Options, Snapshot};
+use crate::dispatch;
+use crate::filters;
+use crate::graph::{self, Pick};
+use crate::launch;
+use crate::model::{Agent, AgentKind, Status};
+use crate::newagent;
+use crate::overview;
+use crate::preview;
+use crate::send;
+use crate::theme::{self, Rgb};
+use crate::tickets;
+use crate::usage::Usage;
+use crate::util;
+use crate::view::{self, Sort};
+
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPARK: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+const DETAILS_HEIGHT: u16 = 12;
+/// Sub-agents listed in the details pane before "+N more".
+const DETAILS_SUBAGENTS: usize = 4;
+/// Redraw interval; animations are driven by wall-clock time, so this only sets smoothness.
+const FRAME: StdDuration = StdDuration::from_millis(66);
+const APPEAR: f32 = 0.6;
+const FLASH: f32 = 1.4;
+const EXIT_FADE: StdDuration = StdDuration::from_secs(4);
+/// Samples kept per agent: enough for the overview's lanes, which reach this far back.
+const HISTORY_SPAN: StdDuration = StdDuration::from_secs(15 * 60);
+const HISTORY_MAX: usize = 4000;
+/// Lines kept in the overview's feed.
+const EVENTS: usize = 200;
+const TOAST: StdDuration = StdDuration::from_secs(5);
+
+pub fn run(opts: Options, interval: StdDuration, sort: Sort) -> Result<()> {
+    theme::init();
+    let (snap_tx, snap_rx) = mpsc::channel::<Snapshot>();
+    let (wake_tx, wake_rx) = mpsc::channel::<()>();
+    let worker_opts = opts.clone();
+    thread::spawn(move || {
+        let mut collector = Collector::new(worker_opts);
+        collector.prime();
+        thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+        loop {
+            if snap_tx.send(collector.collect()).is_err() {
+                return;
+            }
+            if let Err(RecvTimeoutError::Disconnected) = wake_rx.recv_timeout(interval) {
+                return;
+            }
+        }
+    });
+
+    let mut terminal = ratatui::try_init()?;
+    // Pastes into the prompt box arrive as one event instead of a burst of keys (and Enters).
+    // Clicks select agents; holding Shift (in most terminals) still selects text.
+    let _ =
+        ratatui::crossterm::execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
+    // Leave the terminal usable if something panics: ratatui restores the screen, not these.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = ratatui::crossterm::execute!(
+            std::io::stdout(),
+            DisableMouseCapture,
+            DisableBracketedPaste
+        );
+        hook(info);
+    }));
+    let mut app = App::new(opts, sort);
+    let result = app.run(&mut terminal, &snap_rx, &wake_tx);
+    let _ = ratatui::crossterm::execute!(
+        std::io::stdout(),
+        DisableMouseCapture,
+        DisableBracketedPaste
+    );
+    ratatui::restore();
+    result
+}
+
+/// The prompt being typed for an agent.
+struct Compose {
+    pid: u32,
+    who: String,
+    text: String,
+    /// Cursor position, in characters.
+    cursor: usize,
+}
+
+impl Compose {
+    fn insert(&mut self, s: &str) {
+        let at = self.byte_at(self.cursor);
+        let clean: String = s
+            .chars()
+            .map(|c| if c.is_whitespace() { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect();
+        self.text.insert_str(at, &clean);
+        self.cursor += clean.chars().count();
+    }
+
+    fn backspace(&mut self) {
+        if self.cursor > 0 {
+            self.cursor -= 1;
+            let at = self.byte_at(self.cursor);
+            self.text.remove(at);
+        }
+    }
+
+    fn delete(&mut self) {
+        if self.cursor < self.text.chars().count() {
+            let at = self.byte_at(self.cursor);
+            self.text.remove(at);
+        }
+    }
+
+    fn byte_at(&self, chars: usize) -> usize {
+        self.text
+            .char_indices()
+            .nth(chars)
+            .map_or(self.text.len(), |(i, _)| i)
+    }
+}
+
+/// A one-line message in the footer, for a few seconds.
+struct Toast {
+    text: String,
+    error: bool,
+    at: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Board,
+    Graph,
+    Table,
+    /// Jira tickets, opened with `t`; not part of the `v` cycle.
+    Tickets,
+}
+
+impl Mode {
+    fn next(self) -> Self {
+        match self {
+            Mode::Board => Mode::Graph,
+            Mode::Graph => Mode::Table,
+            Mode::Table | Mode::Tickets => Mode::Board,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Mode::Board => "board",
+            Mode::Graph => "graph",
+            Mode::Table => "table",
+            Mode::Tickets => "jira",
+        }
+    }
+}
+
+/// A position on the board: a live agent (index into `view`) or an exited one fading out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Live(usize),
+    Gone(usize),
+}
+
+/// What we remember about an agent between snapshots, for history and effects.
+struct Tracked {
+    first_seen: Instant,
+    /// Part of the first snapshot: cards appear one after another.
+    intro: bool,
+    status: Status,
+    changed: Option<Instant>,
+    history: VecDeque<Sample>,
+    last: Agent,
+}
+
+struct Departed {
+    agent: Agent,
+    history: Vec<Sample>,
+    gone: Instant,
+    /// Position on the board when it left, so the fading card stays in place.
+    slot: usize,
+}
+
+struct App {
+    opts: Options,
+    snapshot: Option<Snapshot>,
+    /// Indices into `snapshot.agents`, in display order.
+    view: Vec<usize>,
+    table: TableState,
+    selected_pid: Option<u32>,
+    sort: Sort,
+    filter: Option<AgentKind>,
+    details: bool,
+    mode: Mode,
+    started: Instant,
+    tracked: HashMap<u32, Tracked>,
+    departed: Vec<Departed>,
+    /// Board geometry from the last frame, for keyboard navigation.
+    board_cols: usize,
+    board_rows: usize,
+    scroll: usize,
+    /// What the graph shows, in on-screen order, for arrow keys in graph mode.
+    graph_order: Vec<Pick>,
+    /// Where each agent (or graph provider) was drawn in the last frame, for mouse clicks.
+    targets: Vec<(Rect, Pick)>,
+    /// A provider selected in the graph; its usage replaces the session details.
+    selected_hub: Option<AgentKind>,
+    hub_opened: Instant,
+    usage: Usage,
+    /// Recent changes across agents, oldest first.
+    events: VecDeque<overview::Event>,
+    compose: Option<Compose>,
+    /// The "new agent" dialog, while open.
+    picker: Option<newagent::Picker>,
+    /// The selected agent's tab, enlarged.
+    preview: Option<preview::Preview>,
+    /// Jira tickets and who takes them.
+    dispatcher: dispatch::Dispatcher,
+    tickets: tickets::View,
+    /// The Jira view's filter dialog, while open.
+    filtering: Option<filters::Editor>,
+    /// Where `t` goes back to.
+    before_tickets: Mode,
+    toast: Option<Toast>,
+}
+
+impl App {
+    fn new(opts: Options, sort: Sort) -> Self {
+        Self {
+            opts,
+            snapshot: None,
+            view: Vec::new(),
+            table: TableState::default(),
+            selected_pid: None,
+            sort,
+            filter: None,
+            details: true,
+            mode: Mode::Board,
+            started: Instant::now(),
+            tracked: HashMap::new(),
+            departed: Vec::new(),
+            board_cols: 1,
+            board_rows: 1,
+            scroll: 0,
+            graph_order: Vec::new(),
+            targets: Vec::new(),
+            selected_hub: None,
+            hub_opened: Instant::now(),
+            usage: Usage::default(),
+            events: VecDeque::new(),
+            compose: None,
+            picker: None,
+            preview: None,
+            dispatcher: dispatch::Dispatcher::new(),
+            tickets: tickets::View::default(),
+            filtering: None,
+            before_tickets: Mode::Board,
+            toast: None,
+        }
+    }
+
+    fn run(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        rx: &Receiver<Snapshot>,
+        wake: &Sender<()>,
+    ) -> Result<()> {
+        loop {
+            loop {
+                match rx.try_recv() {
+                    Ok(snap) => self.apply(snap),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        bail!("the background collector stopped unexpectedly")
+                    }
+                }
+            }
+            self.dispatch_tick();
+            terminal.draw(|f| self.draw(f))?;
+
+            if !event::poll(FRAME)? {
+                continue;
+            }
+            let key = match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => key,
+                Event::Paste(text) => {
+                    if self.filtering.is_some() {
+                        // Nothing in the filter dialog takes pasted text.
+                    } else if let Some(p) = &mut self.picker {
+                        p.paste(&text);
+                    } else if let Some(c) = &mut self.compose {
+                        c.insert(&text);
+                    }
+                    continue;
+                }
+                Event::Mouse(m) => {
+                    if self.filtering.is_some() {
+                        // The dialog is keyboard only; clicks don't reach what's behind it.
+                    } else if self.picker.is_some() {
+                        self.picker_mouse(m, wake);
+                    } else if self.preview.is_some() {
+                        // The wheel flips through agents; clicks stay inside the preview.
+                        match m.kind {
+                            MouseEventKind::ScrollDown => self.preview_step(1),
+                            MouseEventKind::ScrollUp => self.preview_step(-1),
+                            _ => {}
+                        }
+                    } else if self.compose.is_none() {
+                        self.mouse(m);
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if let Some(editor) = &mut self.filtering {
+                match editor.key(key) {
+                    filters::Outcome::Stay => {}
+                    filters::Outcome::Cancel => self.filtering = None,
+                    filters::Outcome::Apply(f) => {
+                        self.filtering = None;
+                        let what = f.describe();
+                        self.dispatcher.set_filters(f);
+                        self.tickets = tickets::View::default();
+                        self.notify(what, false);
+                        let _ = wake.send(());
+                    }
+                }
+                continue;
+            }
+            if let Some(p) = &mut self.picker {
+                let outcome = p.key(key);
+                self.picker_outcome(outcome, wake);
+                continue;
+            }
+            if self.compose.is_some() {
+                self.compose_key(key, wake);
+                continue;
+            }
+            if self.preview.is_some() {
+                self.preview_key(key);
+                continue;
+            }
+            let (row, page) = match self.mode {
+                Mode::Board => (
+                    self.board_cols as isize,
+                    (self.board_cols * self.board_rows) as isize,
+                ),
+                Mode::Graph | Mode::Table | Mode::Tickets => (1, 10),
+            };
+            if self.mode == Mode::Tickets {
+                if self.tickets_key(key, wake) {
+                    return Ok(());
+                }
+                continue;
+            }
+            match key.code {
+                KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    return Ok(());
+                }
+                KeyCode::Char('p') => self.open_compose(),
+                KeyCode::Char('t') => {
+                    self.before_tickets = self.mode;
+                    self.mode = Mode::Tickets;
+                    self.dispatcher.active = true;
+                }
+                KeyCode::Char('z') | KeyCode::Char(' ') => self.open_preview(),
+                KeyCode::Char('n') => {
+                    let prefer = self.hub().or(self.selected().map(|a| a.kind));
+                    self.picker = Some(newagent::Picker::open(self.agents(), prefer));
+                }
+                KeyCode::Down | KeyCode::Char('j') => self.move_by(row),
+                KeyCode::Up | KeyCode::Char('k') => self.move_by(-row),
+                KeyCode::Right | KeyCode::Char('l') => self.move_by(1),
+                KeyCode::Left | KeyCode::Char('h') => self.move_by(-1),
+                KeyCode::PageDown => self.move_by(page),
+                KeyCode::PageUp => self.move_by(-page),
+                KeyCode::Home | KeyCode::Char('g') if self.mode == Mode::Graph => {
+                    self.move_by(-(self.graph_order.len() as isize));
+                }
+                KeyCode::End | KeyCode::Char('G') if self.mode == Mode::Graph => {
+                    self.move_by(self.graph_order.len() as isize);
+                }
+                KeyCode::Home | KeyCode::Char('g') => self.select(0),
+                KeyCode::End | KeyCode::Char('G') => self.select(self.view.len().saturating_sub(1)),
+                KeyCode::Enter | KeyCode::Char('d') => self.details = !self.details,
+                KeyCode::Tab | KeyCode::Char('v') => self.mode = self.mode.next(),
+                KeyCode::Char('s') => {
+                    self.sort = self.sort.next();
+                    self.rebuild();
+                }
+                KeyCode::Char('f') => {
+                    self.cycle_filter();
+                    self.rebuild();
+                }
+                KeyCode::Char('r') => {
+                    let _ = wake.send(());
+                    self.usage.invalidate();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `p`: start typing a prompt for the selected agent, if it is at its prompt.
+    fn open_compose(&mut self) {
+        if let Some(kind) = self.hub() {
+            let msg = format!("{} is a provider: select one of its sessions", kind.label());
+            self.notify(msg, true);
+            return;
+        }
+        let Some(a) = self.selected() else { return };
+        let who = format!("{} · {}", a.kind.label(), a.project);
+        if let Some(why) = send::refusal(a.status) {
+            self.notify(format!("{who} {why}"), true);
+            return;
+        }
+        self.compose = Some(Compose {
+            pid: a.pid,
+            who,
+            text: String::new(),
+            cursor: 0,
+        });
+    }
+
+    fn compose_key(&mut self, key: KeyEvent, wake: &Sender<()>) {
+        let Some(c) = &mut self.compose else { return };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => self.compose = None,
+            KeyCode::Char('c') if ctrl => self.compose = None,
+            KeyCode::Char('u') if ctrl => {
+                c.text.clear();
+                c.cursor = 0;
+            }
+            KeyCode::Enter => {
+                let Some(c) = self.compose.take() else { return };
+                if c.text.trim().is_empty() {
+                    return;
+                }
+                let result = send::locate(c.pid).and_then(|pane| {
+                    send::send(&pane, &c.text)?;
+                    Ok(pane)
+                });
+                match result {
+                    Ok(pane) => {
+                        self.notify(format!("sent to {} via {}", c.who, pane.describe()), false);
+                        let _ = wake.send(());
+                    }
+                    Err(e) => self.notify(format!("could not send to {}: {e}", c.who), true),
+                }
+            }
+            KeyCode::Backspace => c.backspace(),
+            KeyCode::Delete => c.delete(),
+            KeyCode::Left => c.cursor = c.cursor.saturating_sub(1),
+            KeyCode::Right => c.cursor = (c.cursor + 1).min(c.text.chars().count()),
+            KeyCode::Home => c.cursor = 0,
+            KeyCode::End => c.cursor = c.text.chars().count(),
+            KeyCode::Char(ch) if !ctrl => c.insert(&ch.to_string()),
+            _ => {}
+        }
+    }
+
+    fn notify(&mut self, text: String, error: bool) {
+        self.toast = Some(Toast {
+            text,
+            error,
+            at: Instant::now(),
+        });
+    }
+
+    /// Lets the dispatcher fetch, follow assignments and run autopilot; what it did shows as
+    /// toasts.
+    fn dispatch_tick(&mut self) {
+        let agents = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.agents.as_slice())
+            .unwrap_or_default();
+        let notes = self.dispatcher.tick(agents);
+        // The most important last, so it stays on screen.
+        let mut notes = notes;
+        notes.sort_by_key(|n| n.error);
+        for n in notes {
+            self.notify(n.text, n.error);
+        }
+    }
+
+    /// Keys in the Jira view. Returns true to quit.
+    fn tickets_key(&mut self, key: KeyEvent, wake: &Sender<()>) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let d = &self.dispatcher;
+        match key.code {
+            KeyCode::Char('q') => return true,
+            KeyCode::Char('c') if ctrl => return true,
+            KeyCode::Esc | KeyCode::Char('t') => self.mode = self.before_tickets,
+            KeyCode::Down | KeyCode::Char('j') => self.tickets.move_ticket(d, 1),
+            KeyCode::Up | KeyCode::Char('k') => self.tickets.move_ticket(d, -1),
+            KeyCode::Right | KeyCode::Char('l') => self.tickets.move_choice(d, 1),
+            KeyCode::Left | KeyCode::Char('h') => self.tickets.move_choice(d, -1),
+            KeyCode::Char('r') => {
+                self.dispatcher.refresh();
+                let _ = wake.send(());
+            }
+            KeyCode::Char('f') => self.filtering = Some(filters::Editor::open(&self.dispatcher)),
+            KeyCode::Char('o') => {
+                if let Some(p) = self.tickets.plan(d)
+                    && let Err(e) = crate::jira::open(&p.ticket)
+                {
+                    self.notify(e.to_string(), true);
+                }
+            }
+            KeyCode::Char('a') => {
+                let on = !self.dispatcher.autopilot;
+                self.dispatcher.autopilot = on;
+                let msg = if on {
+                    "autopilot on: a ticket goes to an agent that has been idle in its folder"
+                } else {
+                    "autopilot off"
+                };
+                self.notify(msg.into(), false);
+            }
+            KeyCode::Enter => {
+                let (Some(p), Some(who)) = (self.tickets.plan(d), self.tickets.candidate(d)) else {
+                    self.notify("no agent to give it to".into(), true);
+                    return false;
+                };
+                let (key, who) = (p.ticket.key.clone(), who.clone());
+                let agents = self
+                    .snapshot
+                    .as_ref()
+                    .map(|s| s.agents.as_slice())
+                    .unwrap_or_default();
+                let note = self.dispatcher.assign(&key, &who, agents, false);
+                self.notify(note.text, note.error);
+                let _ = wake.send(());
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// `z`: the selected agent's tab, enlarged and live.
+    fn open_preview(&mut self) {
+        if self.hub().is_some() {
+            self.notify("select a session to preview its tab".into(), true);
+            return;
+        }
+        if let Some(a) = self.selected() {
+            self.preview = Some(preview::Preview::open(a.pid));
+        }
+    }
+
+    fn preview_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('z') | KeyCode::Char(' ') => {
+                self.preview = None;
+            }
+            KeyCode::Enter => {
+                let pane = self.preview.as_ref().and_then(|p| p.pane().cloned());
+                self.preview = None;
+                if let Some(pane) = pane
+                    && let Err(e) = send::focus(&pane)
+                {
+                    self.notify(format!("could not switch to the tab: {e}"), true);
+                }
+            }
+            KeyCode::Char('p') => self.open_compose(),
+            KeyCode::Left | KeyCode::Up | KeyCode::Char('h') | KeyCode::Char('k') => {
+                self.preview_step(-1);
+            }
+            KeyCode::Right | KeyCode::Down | KeyCode::Char('l') | KeyCode::Char('j') => {
+                self.preview_step(1);
+            }
+            _ => {}
+        }
+    }
+
+    /// Previews the agent before or after this one, in the current view's order.
+    fn preview_step(&mut self, delta: isize) {
+        let len = self.view.len();
+        if len == 0 {
+            return;
+        }
+        let cur = self.table.selected().unwrap_or(0) as isize;
+        let next = (cur + delta).rem_euclid(len as isize) as usize;
+        self.select(next);
+        if let Some(a) = self.selected() {
+            self.preview = Some(preview::Preview::open(a.pid));
+        }
+    }
+
+    fn picker_mouse(&mut self, m: MouseEvent, wake: &Sender<()>) {
+        let Some(p) = &mut self.picker else { return };
+        let outcome = match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => p.click(m.column, m.row),
+            MouseEventKind::ScrollDown => {
+                p.scroll(true);
+                newagent::Outcome::Stay
+            }
+            MouseEventKind::ScrollUp => {
+                p.scroll(false);
+                newagent::Outcome::Stay
+            }
+            _ => newagent::Outcome::Stay,
+        };
+        self.picker_outcome(outcome, wake);
+    }
+
+    /// Closes the dialog, or starts the agent in a new tab, as it says.
+    fn picker_outcome(&mut self, outcome: newagent::Outcome, wake: &Sender<()>) {
+        match outcome {
+            newagent::Outcome::Stay => {}
+            newagent::Outcome::Cancel => self.picker = None,
+            newagent::Outcome::Launch { dir, command } => {
+                self.picker = None;
+                let place = util::short_path(&dir);
+                match launch::spawn(&dir, &command) {
+                    Ok(l) => {
+                        self.notify(
+                            format!("started `{command}` in {place} ({})", l.place),
+                            false,
+                        );
+                        let _ = wake.send(());
+                    }
+                    Err(e) => self.notify(format!("could not start `{command}`: {e}"), true),
+                }
+            }
+        }
+    }
+
+    /// Takes a new snapshot: records history, status changes, arrivals and departures.
+    fn apply(&mut self, snap: Snapshot) {
+        let now = Instant::now();
+        let intro = self.snapshot.is_none();
+        let mut seen = HashSet::new();
+        let mut feed: Vec<(&Agent, (String, Rgb, String))> = Vec::new();
+        for a in &snap.agents {
+            seen.insert(a.pid);
+            let sample = Sample::of(a, now);
+            match self.tracked.get_mut(&a.pid) {
+                Some(t) => {
+                    if t.status != a.status {
+                        t.status = a.status;
+                        t.changed = Some(now);
+                    }
+                    t.history.push_back(sample);
+                    while t.history.len() > HISTORY_MAX
+                        || t.history
+                            .front()
+                            .is_some_and(|s| now.duration_since(s.at) > HISTORY_SPAN)
+                    {
+                        t.history.pop_front();
+                    }
+                    feed.extend(overview::changes(&t.last, a).into_iter().map(|c| (a, c)));
+                    t.last = a.clone();
+                }
+                None => {
+                    if !intro {
+                        let line = ("+".into(), theme::agent(a.kind), "started".into());
+                        feed.push((a, line));
+                    }
+                    self.tracked.insert(
+                        a.pid,
+                        Tracked {
+                            first_seen: now,
+                            intro,
+                            status: a.status,
+                            changed: None,
+                            history: VecDeque::from([sample]),
+                            last: a.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        let at = Local::now();
+        if intro {
+            // Start the feed with what each agent was last doing.
+            let mut seeded: Vec<_> = snap
+                .agents
+                .iter()
+                .filter_map(|a| overview::seed(a).map(|(t, line)| (t, a, line)))
+                .collect();
+            seeded.sort_by_key(|(t, _, _)| *t);
+            for (t, a, (glyph, color, text)) in seeded {
+                self.events.push_back(overview::Event {
+                    at: t,
+                    pid: a.pid,
+                    kind: a.kind,
+                    project: a.project.clone(),
+                    glyph,
+                    color,
+                    text,
+                });
+            }
+        }
+        for (a, (glyph, color, text)) in feed {
+            // The same line again within a minute adds nothing.
+            let repeat = self
+                .events
+                .iter()
+                .rev()
+                .take(12)
+                .any(|e| e.pid == a.pid && e.text == text && (at - e.at).num_seconds() < 60);
+            if repeat {
+                continue;
+            }
+            self.events.push_back(overview::Event {
+                at,
+                pid: a.pid,
+                kind: a.kind,
+                project: a.project.clone(),
+                glyph,
+                color,
+                text,
+            });
+        }
+        let gone: Vec<u32> = self
+            .tracked
+            .keys()
+            .filter(|pid| !seen.contains(pid))
+            .copied()
+            .collect();
+        let old_order: Vec<u32> = self
+            .view
+            .iter()
+            .filter_map(|&i| self.agents().get(i))
+            .map(|a| a.pid)
+            .collect();
+        for pid in gone {
+            if let Some(t) = self.tracked.remove(&pid) {
+                self.events.push_back(overview::Event {
+                    at: Local::now(),
+                    pid,
+                    kind: t.last.kind,
+                    project: t.last.project.clone(),
+                    glyph: "⊘".into(),
+                    color: theme::DIM,
+                    text: "exited".into(),
+                });
+                self.departed.push(Departed {
+                    agent: t.last,
+                    history: t.history.into(),
+                    gone: now,
+                    slot: old_order
+                        .iter()
+                        .position(|p| *p == pid)
+                        .unwrap_or(usize::MAX),
+                });
+            }
+        }
+        while self.events.len() > EVENTS {
+            self.events.pop_front();
+        }
+        self.snapshot = Some(snap);
+        self.rebuild();
+    }
+
+    fn agents(&self) -> &[Agent] {
+        self.snapshot
+            .as_ref()
+            .map(|s| s.agents.as_slice())
+            .unwrap_or_default()
+    }
+
+    fn selected(&self) -> Option<&Agent> {
+        let idx = *self.view.get(self.table.selected()?)?;
+        self.agents().get(idx)
+    }
+
+    fn history(&self, pid: u32) -> Vec<Sample> {
+        self.tracked
+            .get(&pid)
+            .map(|t| t.history.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// The details pane grows by one line per listed sub-agent.
+    fn details_height(&self) -> u16 {
+        if self.hub().is_some() {
+            return DETAILS_HEIGHT;
+        }
+        let subs = self
+            .selected()
+            .and_then(|a| a.session.as_ref())
+            .map_or(0, |s| s.subagents.len());
+        let lines = subs.min(DETAILS_SUBAGENTS) + usize::from(subs > DETAILS_SUBAGENTS);
+        DETAILS_HEIGHT + lines as u16
+    }
+
+    /// Re-applies filter and sort, keeping the same agent selected.
+    fn rebuild(&mut self) {
+        let agents = self.agents();
+        let mut refs: Vec<&Agent> = agents
+            .iter()
+            .filter(|a| self.filter.is_none_or(|k| a.kind == k))
+            .collect();
+        view::sort(&mut refs, self.sort);
+        let order: Vec<u32> = refs.iter().map(|a| a.pid).collect();
+        self.view = order
+            .iter()
+            .filter_map(|pid| agents.iter().position(|a| a.pid == *pid))
+            .collect();
+
+        let keep = self
+            .selected_pid
+            .and_then(|pid| order.iter().position(|p| *p == pid));
+        let idx = match (keep, self.table.selected()) {
+            (Some(i), _) => Some(i),
+            (None, Some(i)) => Some(i.min(self.view.len().saturating_sub(1))),
+            (None, None) => Some(0),
+        };
+        self.table.select(idx.filter(|_| !self.view.is_empty()));
+        self.selected_pid = self.selected().map(|a| a.pid);
+    }
+
+    fn select(&mut self, idx: usize) {
+        if self.view.is_empty() {
+            return;
+        }
+        self.selected_hub = None;
+        self.table.select(Some(idx.min(self.view.len() - 1)));
+        self.selected_pid = self.selected().map(|a| a.pid);
+    }
+
+    /// The provider selected in the graph, if that is what the graph has selected.
+    fn hub(&self) -> Option<AgentKind> {
+        self.selected_hub.filter(|_| self.mode == Mode::Graph)
+    }
+
+    fn select_hub(&mut self, kind: AgentKind) {
+        if self.selected_hub != Some(kind) {
+            self.selected_hub = Some(kind);
+            self.hub_opened = Instant::now();
+        }
+    }
+
+    fn select_pid(&mut self, pid: u32) {
+        if let Some(i) = self
+            .view
+            .iter()
+            .position(|&idx| self.agents().get(idx).is_some_and(|a| a.pid == pid))
+        {
+            self.select(i);
+        }
+    }
+
+    /// A click selects the agent (or graph provider) under the pointer; the wheel moves the
+    /// selection like the arrow keys.
+    fn mouse(&mut self, m: MouseEvent) {
+        let step = match self.mode {
+            Mode::Board => self.board_cols as isize,
+            Mode::Graph | Mode::Table | Mode::Tickets => 1,
+        };
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let hit = self
+                    .targets
+                    .iter()
+                    .find(|(r, _)| r.contains((m.column, m.row).into()))
+                    .map(|(_, pick)| *pick);
+                match hit {
+                    Some(Pick::Provider(kind)) => self.select_hub(kind),
+                    Some(Pick::Agent(pid)) => self.select_pid(pid),
+                    None => {}
+                }
+            }
+            MouseEventKind::ScrollDown => self.move_by(step),
+            MouseEventKind::ScrollUp => self.move_by(-step),
+            _ => {}
+        }
+    }
+
+    fn move_by(&mut self, delta: isize) {
+        // In the graph, move in on-screen order (providers included) rather than sort order.
+        if self.mode == Mode::Graph && !self.graph_order.is_empty() {
+            let here = match self.selected_hub {
+                Some(k) => Some(Pick::Provider(k)),
+                None => self.selected_pid.map(Pick::Agent),
+            };
+            let cur = here
+                .and_then(|h| self.graph_order.iter().position(|p| *p == h))
+                .unwrap_or(0) as isize;
+            let next = (cur + delta).clamp(0, self.graph_order.len() as isize - 1) as usize;
+            match self.graph_order[next] {
+                Pick::Provider(k) => self.select_hub(k),
+                Pick::Agent(pid) => self.select_pid(pid),
+            }
+            return;
+        }
+        let cur = self.table.selected().unwrap_or(0) as isize;
+        self.select((cur + delta).max(0) as usize);
+    }
+
+    fn cycle_filter(&mut self) {
+        let mut kinds: Vec<AgentKind> = self.agents().iter().map(|a| a.kind).collect();
+        kinds.sort();
+        kinds.dedup();
+        self.filter = match self.filter {
+            None => kinds.first().copied(),
+            Some(cur) => kinds.iter().copied().find(|k| *k > cur),
+        };
+    }
+
+    fn draw(&mut self, f: &mut Frame) {
+        let t = self.started.elapsed().as_secs_f64();
+        let area = f.area();
+        f.render_widget(
+            Block::new().style(Style::new().bg(theme::BG.c()).fg(theme::TEXT.c())),
+            area,
+        );
+        self.departed.retain(|d| d.gone.elapsed() < EXIT_FADE);
+        self.targets.clear();
+
+        let min_body = match self.mode {
+            Mode::Board => board::CARD_HEIGHT,
+            Mode::Graph => 14,
+            Mode::Table => (self.view.len() as u16).clamp(1, 5) + 3,
+            Mode::Tickets => 0,
+        };
+        // The Jira view shows its own details.
+        let fits =
+            self.mode != Mode::Tickets && area.height >= 2 + min_body + self.details_height();
+        let details_height = if self.details && fits && self.selected().is_some() {
+            self.details_height()
+        } else {
+            0
+        };
+        // On the board, cards take the rows they need and the overview fills the space down
+        // to the details pane, which sits right above the footer.
+        let avail = area.height.saturating_sub(2 + details_height);
+        let cards = self.view.len() + self.departed.len();
+        let body_height = match self.mode {
+            Mode::Board if cards > 0 => {
+                let needed = cards.div_ceil(board::columns(area.width.saturating_sub(2))) as u16;
+                let rows = needed.min((avail / board::CARD_HEIGHT).max(1));
+                // One extra line for the "more" marker when not every card fits.
+                (rows * board::CARD_HEIGHT + u16::from(needed > rows)).min(avail)
+            }
+            _ => avail,
+        };
+        let [header, body, middle, details, footer] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(body_height),
+            Constraint::Min(0),
+            Constraint::Length(details_height),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+
+        let mode = self.mode.label();
+        let clock = self
+            .snapshot
+            .as_ref()
+            .map(|s| {
+                s.taken_at
+                    .with_timezone(&Local)
+                    .format("%H:%M:%S")
+                    .to_string()
+            })
+            .unwrap_or_default();
+        let autopilot = if self.dispatcher.autopilot {
+            "◉ autopilot · "
+        } else {
+            ""
+        };
+        board::draw_header(
+            f.buffer_mut(),
+            header,
+            self.snapshot.as_ref().map(|s| s.agents.as_slice()),
+            &format!("{autopilot}{mode} · {clock}"),
+            t,
+        );
+        match self.mode {
+            Mode::Board => {
+                self.draw_board(f, body, t);
+                self.draw_overview(f, middle, t);
+            }
+            Mode::Graph => self.draw_graph(f, body, t),
+            Mode::Table => self.draw_table(f, body, t),
+            Mode::Tickets => {
+                tickets::draw(f.buffer_mut(), body, &self.dispatcher, &self.tickets, t)
+            }
+        }
+        if details_height > 0 {
+            match self.hub() {
+                Some(kind) => self.draw_usage(f, details, kind, t),
+                None => self.draw_details(f, details),
+            }
+        }
+        self.draw_footer(f, footer);
+        if let Some(p) = &mut self.preview {
+            p.tick();
+            let pid = p.pid;
+            // Everything between the header and the footer.
+            let zoom = Rect {
+                y: area.y + 1,
+                height: area.height.saturating_sub(2),
+                ..area
+            };
+            let agent = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.agents.iter().find(|a| a.pid == pid));
+            p.draw(f.buffer_mut(), zoom, agent, t);
+        }
+        if let Some(c) = &self.compose {
+            draw_compose(f, area, c, t);
+        }
+        if let Some(e) = &self.filtering {
+            e.draw(f.buffer_mut(), area, t);
+        }
+        if let Some(p) = &mut self.picker {
+            p.tick();
+            p.draw(f.buffer_mut(), area, t);
+        }
+        theme::finish_frame(f.buffer_mut());
+    }
+
+    fn fx(&self, pid: u32, index: usize) -> Fx {
+        let Some(tr) = self.tracked.get(&pid) else {
+            return Fx {
+                appear: 1.0,
+                flash: None,
+                exited: None,
+            };
+        };
+        let delay = if tr.intro { index as f32 * 0.07 } else { 0.0 };
+        let appear = ((tr.first_seen.elapsed().as_secs_f32() - delay) / APPEAR).clamp(0.0, 1.0);
+        let flash = tr
+            .changed
+            .map(|c| c.elapsed().as_secs_f32() / FLASH)
+            .filter(|p| *p < 1.0);
+        Fx {
+            appear,
+            flash,
+            exited: None,
+        }
+    }
+
+    fn draw_board(&mut self, f: &mut Frame, area: Rect, t: f64) {
+        let Some(snapshot) = &self.snapshot else {
+            let msg = format!(
+                "{} scanning processes…",
+                SPINNER[(t * 12.0) as usize % SPINNER.len()]
+            );
+            let p = Paragraph::new(msg)
+                .alignment(Alignment::Center)
+                .style(Style::new().fg(theme::MUTED.c()));
+            f.render_widget(
+                p,
+                Rect {
+                    y: area.y + area.height / 2,
+                    height: 1,
+                    ..area
+                },
+            );
+            return;
+        };
+        if self.view.is_empty() && self.departed.is_empty() {
+            board::draw_empty(f.buffer_mut(), area, t);
+            return;
+        }
+
+        let grid = area.inner(Margin::new(1, 0));
+        let cols = board::columns(grid.width);
+        let rows = board::visible_rows(grid);
+        self.board_cols = cols;
+        self.board_rows = rows;
+
+        // Live cards in display order, with exited agents fading out where they used to be.
+        let mut order: Vec<Slot> = (0..self.view.len()).map(Slot::Live).collect();
+        let mut departed: Vec<usize> = (0..self.departed.len()).collect();
+        departed.sort_by_key(|&j| self.departed[j].slot);
+        for j in departed {
+            let at = self.departed[j].slot.min(order.len());
+            order.insert(at, Slot::Gone(j));
+        }
+        let position = |live: usize| order.iter().position(|s| *s == Slot::Live(live));
+
+        let total_rows = order.len().div_ceil(cols);
+        if let Some(sel) = self.table.selected().and_then(position) {
+            let r = sel / cols;
+            if r < self.scroll {
+                self.scroll = r;
+            } else if r >= self.scroll + rows {
+                self.scroll = r + 1 - rows;
+            }
+        }
+        self.scroll = self.scroll.min(total_rows.saturating_sub(rows));
+
+        let now = snapshot.taken_at.max(Utc::now());
+        let selected = self.table.selected();
+        for (pos, slot) in order.iter().enumerate() {
+            let Some(rect) = board::card_rect(grid, cols, pos, self.scroll) else {
+                continue;
+            };
+            match *slot {
+                Slot::Live(i) => {
+                    let a = &snapshot.agents[self.view[i]];
+                    self.targets.push((rect, Pick::Agent(a.pid)));
+                    let history = self.history(a.pid);
+                    let card = Card {
+                        agent: a,
+                        history: &history,
+                        selected: selected == Some(i),
+                        fx: self.fx(a.pid, i),
+                    };
+                    board::draw_card(f.buffer_mut(), rect, &card, t, now);
+                }
+                Slot::Gone(j) => {
+                    let d = &self.departed[j];
+                    let progress = d.gone.elapsed().as_secs_f32() / EXIT_FADE.as_secs_f32();
+                    let card = Card {
+                        agent: &d.agent,
+                        history: &d.history,
+                        selected: false,
+                        fx: Fx {
+                            appear: 1.0,
+                            flash: None,
+                            exited: Some(progress),
+                        },
+                    };
+                    board::draw_card(f.buffer_mut(), rect, &card, t, now);
+                }
+            }
+        }
+
+        let more = |up: bool| {
+            Span::styled(
+                if up { " ▲ more " } else { " ▼ more " },
+                Style::new().fg(theme::MUTED.c()).bg(theme::FAINT.c()),
+            )
+        };
+        if self.scroll > 0 {
+            f.render_widget(
+                Paragraph::new(more(true)).alignment(Alignment::Right),
+                Rect { height: 1, ..area },
+            );
+        }
+        if self.scroll + rows < total_rows {
+            let y = grid.y + (rows as u16) * board::CARD_HEIGHT;
+            if y < area.bottom() {
+                f.render_widget(
+                    Paragraph::new(more(false)).alignment(Alignment::Right),
+                    Rect {
+                        y,
+                        height: 1,
+                        ..area
+                    },
+                );
+            }
+        }
+    }
+
+    fn draw_graph(&mut self, f: &mut Frame, area: Rect, t: f64) {
+        let Some(snapshot) = &self.snapshot else {
+            let msg = format!("{} scanning processes…", board::spinner(t));
+            let p = Paragraph::new(msg)
+                .alignment(Alignment::Center)
+                .style(Style::new().fg(theme::MUTED.c()));
+            f.render_widget(
+                p,
+                Rect {
+                    y: area.y + area.height / 2,
+                    height: 1,
+                    ..area
+                },
+            );
+            return;
+        };
+        if self.view.is_empty() {
+            board::draw_empty(f.buffer_mut(), area, t);
+            return;
+        }
+        let hub = self.hub();
+        let selected = self.selected_pid.filter(|_| hub.is_none());
+        let nodes: Vec<graph::Node> = self
+            .view
+            .iter()
+            .enumerate()
+            .map(|(i, &idx)| {
+                let a = &snapshot.agents[idx];
+                graph::Node {
+                    agent: a,
+                    selected: selected == Some(a.pid),
+                    fx: self.fx(a.pid, i),
+                }
+            })
+            .collect();
+        let order = graph::draw(f.buffer_mut(), area, &nodes, hub, t);
+        // The selected provider has no sessions left (or is filtered out).
+        if hub.is_some_and(|k| {
+            !order.is_empty() && !order.iter().any(|g| g.pick == Pick::Provider(k))
+        }) {
+            self.selected_hub = None;
+        }
+        self.targets = order.iter().map(|g| (g.area, g.pick)).collect();
+        self.graph_order = order.into_iter().map(|g| g.pick).collect();
+    }
+
+    /// Under the board: a lane of recent activity per agent, a feed of changes, and today's
+    /// usage with totals.
+    fn draw_overview(&mut self, f: &mut Frame, area: Rect, t: f64) {
+        if area.height < 5 || self.view.is_empty() {
+            return;
+        }
+        self.usage.poll();
+        let targets = {
+            let agents = self.agents();
+            let lanes = self
+                .view
+                .iter()
+                .filter_map(|&i| agents.get(i))
+                .map(|a| overview::Lane {
+                    agent: a,
+                    history: self.history(a.pid),
+                    selected: self.selected_pid == Some(a.pid),
+                })
+                .collect();
+            let o = overview::Overview {
+                lanes,
+                events: &self.events,
+                usage: self.usage.report(),
+                reading: self.usage.busy(),
+                agents,
+                uptime: self.started.elapsed(),
+            };
+            overview::draw(f.buffer_mut(), area, &o, t)
+        };
+        self.targets.extend(targets);
+    }
+
+    fn draw_usage(&mut self, f: &mut Frame, area: Rect, kind: AgentKind, t: f64) {
+        self.usage.poll();
+        let report = self.usage.report();
+        let pane = charts::Pane {
+            kind,
+            usage: report.and_then(|r| r.providers.get(&kind)),
+            updated: report.map(|r| r.at),
+            reading: self.usage.busy(),
+            busy: self
+                .agents()
+                .iter()
+                .any(|a| a.kind == kind && a.status == Status::Working),
+            opened: self.hub_opened.elapsed().as_secs_f32(),
+        };
+        charts::draw(f.buffer_mut(), area, &pane, t);
+    }
+
+    fn draw_table(&mut self, f: &mut Frame, area: Rect, t: f64) {
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().fg(theme::BORDER.c()));
+        let Some(snapshot) = &self.snapshot else {
+            f.render_widget(
+                Paragraph::new("Scanning processes…")
+                    .alignment(Alignment::Center)
+                    .block(block),
+                area,
+            );
+            return;
+        };
+        if self.view.is_empty() {
+            f.render_widget(block, area);
+            board::draw_empty(f.buffer_mut(), area.inner(Margin::new(1, 1)), t);
+            return;
+        }
+
+        let now = snapshot.taken_at.max(Utc::now());
+        // Inner width: borders and the highlight symbol take three columns.
+        let layout = columns(area.width.saturating_sub(3));
+        let header = Row::new(layout.cols.iter().map(|c| Cell::from(c.title()))).style(
+            Style::new()
+                .fg(theme::MUTED.c())
+                .add_modifier(Modifier::BOLD),
+        );
+        let spinner = SPINNER[(t * 12.0) as usize % SPINNER.len()];
+        let rows: Vec<Row> = self
+            .view
+            .iter()
+            .map(|&i| {
+                let a = &snapshot.agents[i];
+                Row::new(
+                    layout
+                        .cols
+                        .iter()
+                        .map(|c| c.cell(a, now, spinner, layout.project)),
+                )
+            })
+            .collect();
+        let widths: Vec<Constraint> = layout
+            .cols
+            .iter()
+            .map(|c| c.width(layout.project))
+            .collect();
+        let table = Table::new(rows, widths)
+            .header(header)
+            .block(block)
+            .column_spacing(1)
+            .row_highlight_style(
+                Style::new()
+                    .bg(theme::CARD_SELECTED.c())
+                    .add_modifier(Modifier::BOLD),
+            )
+            .highlight_symbol("▌");
+        f.render_stateful_widget(table, area, &mut self.table);
+        // Rows start under the top border and the header line.
+        let offset = self.table.offset();
+        let rows = usize::from(area.height.saturating_sub(3));
+        for (n, &idx) in self.view.iter().enumerate().skip(offset).take(rows) {
+            let y = area.y + 2 + (n - offset) as u16;
+            let row = Rect::new(area.x + 1, y, area.width.saturating_sub(2), 1);
+            self.targets
+                .push((row, Pick::Agent(snapshot.agents[idx].pid)));
+        }
+    }
+
+    fn draw_details(&self, f: &mut Frame, area: Rect) {
+        let Some(a) = self.selected() else { return };
+        let now = Utc::now();
+        let s = a.session.as_ref();
+        let sc = theme::status(a.status);
+        let fg = |c: Rgb| Style::new().fg(c.c());
+        let label = |l: &str| Span::styled(format!("{l:<10}"), fg(theme::DIM));
+        let mut lines: Vec<Line> = Vec::new();
+
+        let cwd = a
+            .cwd
+            .as_deref()
+            .map(util::short_path)
+            .unwrap_or_else(|| "?".into());
+        let mut first = vec![label("cwd"), Span::styled(cwd, fg(theme::TEXT))];
+        if let Some(branch) = s.and_then(|s| s.git_branch.as_deref()) {
+            first.push(Span::styled(format!("   ⌥ {branch}"), fg(theme::BRANCH)));
+        }
+        lines.push(Line::from(first));
+
+        let mut status = vec![
+            label("status"),
+            Span::styled(
+                format!(" {} {} ", a.status.symbol(), a.status.label()),
+                Style::new()
+                    .fg(theme::INK.c())
+                    .bg(sc.c())
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ];
+        if let Some(d) = &a.detail {
+            status.push(Span::styled(
+                format!("  {}", util::one_line(d, 200)),
+                fg(theme::TEXT.mix(sc, 0.3)),
+            ));
+        }
+        if let Some(since) = s.and_then(|s| s.turn_since) {
+            status.push(Span::styled(
+                format!("  for {}", util::fmt_duration(now - since)),
+                fg(theme::DIM),
+            ));
+        }
+        lines.push(Line::from(status));
+
+        if let Some(s) = s {
+            let mut session = vec![
+                label("session"),
+                Span::styled(s.id.clone().unwrap_or_else(|| "-".into()), fg(theme::MUTED)),
+            ];
+            if let Some(p) = &s.log_path {
+                session.push(Span::styled(
+                    format!("   {}", util::short_path(p)),
+                    fg(theme::DIM),
+                ));
+            }
+            lines.push(Line::from(session));
+            let text = |l: &str, v: Option<&str>, c: Rgb, bold: bool| {
+                let style = if bold {
+                    fg(c).add_modifier(Modifier::BOLD)
+                } else {
+                    fg(c)
+                };
+                Line::from(vec![
+                    label(l),
+                    Span::styled(
+                        v.map(|v| util::one_line(v, 300))
+                            .unwrap_or_else(|| "-".into()),
+                        style,
+                    ),
+                ])
+            };
+            lines.push(text(
+                "title",
+                s.title.as_deref().filter(|t| !t.trim().is_empty()),
+                theme::TEXT,
+                true,
+            ));
+            lines.push(text("prompt", s.last_prompt.as_deref(), theme::TEXT, false));
+            lines.push(text("reply", s.last_reply.as_deref(), theme::MUTED, false));
+
+            let mut usage = vec![
+                label("model"),
+                Span::styled(
+                    s.model.clone().unwrap_or_else(|| "-".into()),
+                    fg(theme::TEXT),
+                ),
+            ];
+            if let Some(p) = s.context_percent() {
+                usage.push(Span::styled("   context ", fg(theme::DIM)));
+                usage.extend(gauge(p, 20));
+                usage.push(Span::styled(format!(" {p:.0}%"), fg(theme::MUTED)));
+            }
+            if let Some(tok) = s.context_tokens {
+                usage.push(Span::styled(
+                    format!("   {} tokens in context", util::fmt_tokens(tok)),
+                    fg(theme::MUTED),
+                ));
+            }
+            if let Some(tok) = s.total_tokens {
+                usage.push(Span::styled(
+                    format!("   {} total", util::fmt_tokens(tok)),
+                    fg(theme::DIM),
+                ));
+            }
+            if let Some(c) = s.credits {
+                usage.push(Span::styled(format!("   {c:.2} credits"), fg(theme::DIM)));
+            }
+            lines.push(Line::from(usage));
+        } else {
+            lines.push(Line::from(vec![
+                label("session"),
+                Span::styled("no session data for this agent", fg(theme::DIM)),
+            ]));
+        }
+
+        // Sub-agents: what each helper is doing.
+        let subs = s.map(|s| s.subagents.as_slice()).unwrap_or_default();
+        for (i, sub) in subs.iter().take(DETAILS_SUBAGENTS).enumerate() {
+            let t = self.started.elapsed().as_secs_f64() + i as f64 * 0.37;
+            let (symbol, color) = board::sub_icon(sub, theme::agent(a.kind), t);
+            let mut spans = vec![
+                label(if i == 0 { "subagents" } else { "" }),
+                Span::styled(format!("{symbol} "), fg(color)),
+                Span::styled(
+                    sub.name.clone(),
+                    fg(theme::agent(a.kind)).add_modifier(Modifier::BOLD),
+                ),
+            ];
+            if let Some(task) = &sub.task {
+                spans.push(Span::styled(
+                    format!("  {}", util::one_line(task, 50)),
+                    fg(theme::MUTED),
+                ));
+            }
+            if let Some(act) = &sub.activity {
+                spans.push(Span::styled(
+                    format!("  · {}", util::one_line(act, 90)),
+                    fg(theme::TEXT.mix(color, 0.3)),
+                ));
+            }
+            if let Some(last) = sub.last_activity {
+                spans.push(Span::styled(
+                    format!("  {} ago", util::fmt_duration(now - last)),
+                    fg(theme::DIM),
+                ));
+            }
+            lines.push(Line::from(spans));
+        }
+        if subs.len() > DETAILS_SUBAGENTS {
+            lines.push(Line::from(vec![
+                label(""),
+                Span::styled(
+                    format!("+{} more", subs.len() - DETAILS_SUBAGENTS),
+                    fg(theme::DIM),
+                ),
+            ]));
+        }
+
+        // CPU sparkline and status timeline over the recorded history.
+        let history = self.history(a.pid);
+        let width = usize::from(area.width.saturating_sub(40)).clamp(10, 60);
+        let recent: Vec<&Sample> = history
+            .iter()
+            .rev()
+            .take(width)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let max = recent.iter().map(|s| s.cpu).fold(10.0_f32, f32::max);
+        let mut trend = vec![label("history")];
+        trend.extend(recent.iter().map(|smp| {
+            let level = (smp.cpu / max).clamp(0.0, 1.0);
+            Span::styled(
+                SPARK[((level * 7.0).round() as usize).min(7)],
+                fg(theme::FAINT.mix(sc, 0.35 + level * 0.65)),
+            )
+        }));
+        trend.push(Span::styled("  cpu   ", fg(theme::DIM)));
+        trend.extend(
+            recent
+                .iter()
+                .map(|smp| Span::styled("▮", fg(theme::status(smp.status)))),
+        );
+        trend.push(Span::styled("  status", fg(theme::DIM)));
+        lines.push(Line::from(trend));
+
+        let mut procs = vec![
+            label("procs"),
+            Span::styled(
+                format!(
+                    "{} · cpu {} · mem {}",
+                    a.process_count,
+                    view::cpu_cell(a.cpu),
+                    util::fmt_bytes(a.memory)
+                ),
+                fg(theme::TEXT),
+            ),
+        ];
+        if let Some(c) = a.children.first() {
+            procs.push(Span::styled(
+                format!(
+                    "   newest: {} ({} ago, pid {})",
+                    util::one_line(&c.command, 120),
+                    util::fmt_duration(now - c.started_at),
+                    c.pid
+                ),
+                fg(theme::DIM),
+            ));
+        }
+        lines.push(Line::from(procs));
+        lines.push(Line::from(vec![
+            label("cmd"),
+            Span::styled(a.command.clone(), fg(theme::DIM)),
+        ]));
+
+        let version = s
+            .and_then(|s| s.version.as_deref())
+            .map(|v| format!(" {v}"))
+            .unwrap_or_default();
+        let title = Span::styled(
+            format!(
+                " {}{version} · pid {} · up {} ",
+                a.kind.display_name(),
+                a.pid,
+                util::fmt_duration(now - a.started_at)
+            ),
+            fg(theme::agent(a.kind)).add_modifier(Modifier::BOLD),
+        );
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .title(title)
+            .border_style(fg(theme::BORDER.mix(theme::agent(a.kind), 0.4)));
+        f.render_widget(Paragraph::new(lines).block(block), area);
+    }
+
+    fn draw_footer(&self, f: &mut Frame, area: Rect) {
+        if let Some(t) = self.toast.as_ref().filter(|t| t.at.elapsed() < TOAST) {
+            let (symbol, color) = if t.error {
+                ("✕", theme::status(Status::Failed))
+            } else {
+                ("✓", theme::status(Status::Working))
+            };
+            let line = Line::from(vec![
+                Span::styled(
+                    format!(" {symbol} "),
+                    Style::new().fg(theme::INK.c()).bg(color.c()),
+                ),
+                Span::styled(format!(" {}", t.text), Style::new().fg(color.c())),
+            ]);
+            f.render_widget(Paragraph::new(line), area);
+            return;
+        }
+        let key = |k: &str| {
+            Span::styled(
+                format!(" {k} "),
+                Style::new().fg(theme::TEXT.c()).bg(theme::FAINT.c()),
+            )
+        };
+        let text = |t: &str| Span::styled(format!(" {t}  "), Style::new().fg(theme::MUTED.c()));
+        if self.mode == Mode::Tickets {
+            let spans = vec![
+                key("q"),
+                text("quit"),
+                key("↑↓"),
+                text("ticket"),
+                key("←→"),
+                text("agent"),
+                key("enter"),
+                text("assign"),
+                key("f"),
+                text("filter"),
+                key("a"),
+                text("autopilot"),
+                key("o"),
+                text("open in Jira"),
+                key("r"),
+                text("refresh"),
+                key("t"),
+                text("back"),
+            ];
+            f.render_widget(Paragraph::new(Line::from(spans)), area);
+            return;
+        }
+        let filter = self.filter.map(|k| k.label()).unwrap_or("all");
+        let other = self.mode.next().label();
+        let spans = vec![
+            key("q"),
+            text("quit"),
+            key("←↑↓→"),
+            text("select"),
+            key("p"),
+            text("prompt"),
+            key("z"),
+            text("zoom"),
+            key("n"),
+            text("new"),
+            key("t"),
+            text("jira"),
+            key("enter"),
+            text(if self.hub().is_some() {
+                "usage"
+            } else {
+                "details"
+            }),
+            key("v"),
+            text(other),
+            key("s"),
+            text(&format!("sort: {}", self.sort.label())),
+            key("f"),
+            text(&format!("filter: {filter}")),
+            key("r"),
+            text("refresh"),
+        ];
+        let line = Line::from(spans);
+        let used = line.width();
+        f.render_widget(Paragraph::new(line), area);
+        let hint = format!("idle after {} ", util::fmt_duration(self.opts.idle_after));
+        if used + hint.len() + 2 <= area.width as usize {
+            f.render_widget(
+                Paragraph::new(hint)
+                    .alignment(Alignment::Right)
+                    .style(Style::new().fg(theme::DIM.c())),
+                area,
+            );
+        }
+    }
+}
+
+/// The prompt box, docked above the footer.
+fn draw_compose(f: &mut Frame, screen: Rect, c: &Compose, t: f64) {
+    if screen.height < 5 || screen.width < 20 {
+        return;
+    }
+    let area = Rect {
+        x: screen.x,
+        y: screen.bottom() - 4,
+        width: screen.width,
+        height: 3,
+    };
+    let accent = theme::status(Status::Waiting);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(accent.c()).bg(theme::CARD_SELECTED.c()))
+        .style(Style::new().bg(theme::CARD_SELECTED.c()))
+        .title(Span::styled(
+            format!(" ✎ prompt for {} ", c.who),
+            Style::new().fg(accent.c()).add_modifier(Modifier::BOLD),
+        ))
+        .title_bottom(
+            Line::from(Span::styled(
+                " enter send · esc cancel · ctrl-u clear ",
+                Style::new().fg(theme::DIM.c()),
+            ))
+            .right_aligned(),
+        );
+    f.render_widget(Clear, area);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    // Keep the cursor in view: show the tail of long prompts.
+    let before: String = c.text.chars().take(c.cursor).collect();
+    let after: String = c.text.chars().skip(c.cursor).collect();
+    let room = usize::from(inner.width.saturating_sub(4));
+    let mut head = before.clone();
+    while head.width() > room {
+        head.remove(0);
+    }
+    let blink = (t * 2.0) as i64 % 2 == 0;
+    let cursor_char = after
+        .chars()
+        .next()
+        .map(String::from)
+        .unwrap_or_else(|| " ".into());
+    let rest: String = after.chars().skip(1).collect();
+    let cursor_style = if blink {
+        Style::new().fg(theme::INK.c()).bg(accent.c())
+    } else {
+        Style::new().fg(theme::TEXT.c())
+    };
+    let line = Line::from(vec![
+        Span::styled(
+            " › ",
+            Style::new().fg(accent.c()).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(head, Style::new().fg(theme::TEXT.c())),
+        Span::styled(cursor_char, cursor_style),
+        Span::styled(rest, Style::new().fg(theme::TEXT.c())),
+    ]);
+    f.render_widget(Paragraph::new(line), inner);
+}
+
+/// `━━━━────` colored from green to red as it fills.
+fn gauge(pct: f64, segments: usize) -> Vec<Span<'static>> {
+    let filled = ((pct / 100.0 * segments as f64).round() as usize).min(segments);
+    (0..segments)
+        .map(|i| {
+            if i < filled {
+                let x = i as f32 / segments as f32;
+                let color = Rgb(74, 222, 128)
+                    .mix(Rgb(250, 204, 21), (x / 0.6).min(1.0))
+                    .mix(Rgb(248, 113, 113), ((x - 0.6) / 0.3).clamp(0.0, 1.0));
+                Span::styled("━", Style::new().fg(color.c()))
+            } else {
+                Span::styled("─", Style::new().fg(theme::FAINT.c()))
+            }
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Col {
+    Status,
+    Agent,
+    Project,
+    Last,
+    Model,
+    Ctx,
+    Uptime,
+    Cpu,
+    Mem,
+    Pid,
+    Activity,
+}
+
+struct Columns {
+    cols: Vec<Col>,
+    project: u16,
+}
+
+/// Columns that fit `width`; the least useful are dropped first.
+fn columns(width: u16) -> Columns {
+    use Col::*;
+    let project = if width >= 140 { 24 } else { 18 };
+    let mut cols = vec![
+        Status, Agent, Project, Last, Model, Ctx, Uptime, Cpu, Mem, Pid, Activity,
+    ];
+    let fixed = |cols: &[Col]| -> u16 {
+        cols.iter()
+            .map(|c| match c.width(project) {
+                Constraint::Length(n) => n + 1,
+                _ => 0,
+            })
+            .sum()
+    };
+    for victim in [Mem, Pid, Uptime, Cpu, Model, Ctx, Last] {
+        if fixed(&cols) + 28 <= width {
+            break;
+        }
+        cols.retain(|c| *c != victim);
+    }
+    Columns { cols, project }
+}
+
+impl Col {
+    fn title(self) -> &'static str {
+        match self {
+            Col::Status => "  STATUS",
+            Col::Agent => "AGENT",
+            Col::Project => "PROJECT",
+            Col::Last => "LAST",
+            Col::Model => "MODEL",
+            Col::Ctx => "CTX",
+            Col::Uptime => "UP",
+            Col::Cpu => "CPU",
+            Col::Mem => "MEM",
+            Col::Pid => "PID",
+            Col::Activity => "ACTIVITY",
+        }
+    }
+
+    fn width(self, project: u16) -> Constraint {
+        match self {
+            Col::Status => Constraint::Length(10),
+            Col::Agent => Constraint::Length(7),
+            Col::Project => Constraint::Length(project),
+            Col::Last => Constraint::Length(6),
+            Col::Model => Constraint::Length(16),
+            Col::Ctx => Constraint::Length(5),
+            Col::Uptime => Constraint::Length(6),
+            Col::Cpu => Constraint::Length(5),
+            Col::Mem => Constraint::Length(5),
+            Col::Pid => Constraint::Length(6),
+            Col::Activity => Constraint::Min(20),
+        }
+    }
+
+    fn cell<'a>(
+        self,
+        a: &'a Agent,
+        now: chrono::DateTime<Utc>,
+        spinner: &'a str,
+        project: u16,
+    ) -> Cell<'a> {
+        let fg = |c: Rgb| Style::new().fg(c.c());
+        match self {
+            Col::Status => {
+                let symbol = if a.status == Status::Working {
+                    spinner
+                } else {
+                    a.status.symbol()
+                };
+                Cell::from(format!(" {symbol} {}", a.status.label())).style(status_style(a.status))
+            }
+            Col::Agent => Cell::from(a.kind.label()).style(fg(theme::agent(a.kind))),
+            Col::Project => {
+                Cell::from(util::truncate(&a.project, project as usize)).style(fg(theme::TEXT))
+            }
+            Col::Last => Cell::from(view::last_cell(a, now)).style(fg(theme::TEXT)),
+            Col::Model => {
+                Cell::from(util::truncate(&view::model_cell(a), 16)).style(fg(theme::MUTED))
+            }
+            Col::Ctx => Cell::from(view::ctx_cell(a)).style(fg(theme::TEXT)),
+            Col::Uptime => Cell::from(view::uptime_cell(a, now)).style(fg(theme::MUTED)),
+            Col::Cpu => Cell::from(view::cpu_cell(a.cpu)).style(fg(theme::MUTED)),
+            Col::Mem => Cell::from(util::fmt_bytes(a.memory)).style(fg(theme::MUTED)),
+            Col::Pid => Cell::from(a.pid.to_string()).style(fg(theme::DIM)),
+            Col::Activity => {
+                let color = match a.status {
+                    Status::Input | Status::Failed => theme::status(a.status),
+                    Status::Working => theme::TEXT,
+                    _ => theme::MUTED,
+                };
+                Cell::from(view::activity_cell(a)).style(fg(color))
+            }
+        }
+    }
+}
+
+fn status_style(s: Status) -> Style {
+    let style = Style::new().fg(theme::status(s).c());
+    match s {
+        Status::Input | Status::Waiting | Status::Failed => style.add_modifier(Modifier::BOLD),
+        _ => style,
+    }
+}

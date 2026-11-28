@@ -1,0 +1,580 @@
+mod ansi;
+mod answer;
+mod board;
+mod charts;
+mod collector;
+mod dispatch;
+mod filters;
+mod graph;
+mod jira;
+mod jsonl;
+mod launch;
+mod mcp;
+mod model;
+mod newagent;
+mod output;
+mod overview;
+mod preview;
+mod process;
+mod providers;
+mod send;
+mod sprites;
+mod theme;
+mod tickets;
+mod tui;
+mod usage;
+mod util;
+mod view;
+
+use std::io::IsTerminal;
+use std::time::Duration;
+
+use anyhow::{Result, anyhow, bail};
+use clap::{Parser, Subcommand};
+
+use collector::{Collector, Options};
+use model::AgentKind;
+use view::Sort;
+
+/// Monitor the AI coding agents running on this machine:
+/// Claude Code, Codex, Kiro, Gemini, Antigravity (agy) and more.
+#[derive(Parser)]
+#[command(name = "agent-boards", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    /// Only show these agents (repeat the flag or separate with commas)
+    #[arg(
+        short,
+        long = "agent",
+        value_enum,
+        value_delimiter = ',',
+        global = true
+    )]
+    agents: Vec<AgentKind>,
+
+    /// Seconds after a finished turn before an agent is shown as idle instead of waiting
+    #[arg(long, default_value_t = 600, global = true)]
+    idle_after: u64,
+
+    /// Sort order
+    #[arg(short, long, value_enum, default_value_t = Sort::Attention, global = true)]
+    sort: Sort,
+
+    /// Dashboard refresh interval in milliseconds
+    #[arg(short, long, default_value_t = 1500, global = true)]
+    interval: u64,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Live dashboard (default)
+    Watch,
+    /// Print the running agents once and exit
+    #[command(alias = "ls")]
+    List {
+        /// Print JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the agents as one JSON line per refresh, for other programs (the notch app)
+    Stream,
+    /// Bring the terminal pane (tmux or WezTerm) that hosts an agent to the front
+    Focus {
+        /// PID of the agent, as shown by `agent-boards list`
+        pid: u32,
+    },
+    /// Jira tickets and which agent could take each (see README: Jira)
+    Jira {
+        /// Print JSON instead of a table
+        #[arg(long)]
+        json: bool,
+        /// Hand this ticket to its first suggested agent (or the one given with --to/--new)
+        #[arg(long, value_name = "KEY")]
+        assign: Option<String>,
+        /// With --assign: the PID of a free agent to give it to
+        #[arg(long, requires = "assign")]
+        to: Option<u32>,
+        /// With --assign: start this agent in the ticket's folder for it
+        #[arg(long, value_enum, requires = "assign", conflicts_with = "to")]
+        new: Option<AgentKind>,
+        /// Keep watching and hand new tickets to free agents in their folder
+        #[arg(long, conflicts_with = "assign")]
+        autopilot: bool,
+        /// Whose tickets: me, unassigned, anyone, or a name or account ID [default: me]
+        #[arg(long, value_name = "WHO")]
+        assignee: Option<String>,
+        /// Which: "not done", "to do", "in progress", done, any, or a status name [default:
+        /// not done]
+        #[arg(long)]
+        status: Option<String>,
+        /// Only this project (its key, or "all")
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Start an agent in a new terminal tab (tmux or WezTerm, else Terminal.app)
+    New {
+        /// Which agent to start
+        #[arg(value_enum, required_unless_present = "list")]
+        agent: Option<AgentKind>,
+        /// Folder to start it in (default: the current one)
+        dir: Option<std::path::PathBuf>,
+        /// Run this instead of the agent's usual command (e.g. "claude --model opus")
+        #[arg(long)]
+        command: Option<String>,
+        /// Print the agents and recent folders to choose from as JSON, and exit
+        #[arg(long)]
+        list: bool,
+    },
+    /// Type a prompt into a waiting agent's terminal (tmux or WezTerm) and press Enter
+    Send {
+        /// PID of the agent, as shown by `agent-boards list`
+        pid: u32,
+        /// The prompt to send
+        #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
+        text: Vec<String>,
+        /// Send even if the agent is working or showing its own prompt
+        #[arg(long)]
+        force: bool,
+        /// Only show which terminal pane would receive the text
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Answer an agent's permission prompt or question: list the choices it shows, or pick one
+    Answer {
+        /// PID of the agent, as shown by `agent-boards list`
+        pid: u32,
+        /// The choice to pick: its number, or its letter in a [y/n] prompt. Without it, the
+        /// choices are listed
+        choice: Option<String>,
+        /// List the choices as JSON
+        #[arg(long)]
+        json: bool,
+        /// Go ahead even if agent-boards doesn't see the agent waiting on a prompt
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let opts = Options {
+        kinds: cli.agents.clone(),
+        // Clamped so an absurd value can't overflow chrono's duration range.
+        idle_after: chrono::Duration::seconds(cli.idle_after.min(100 * 365 * 86_400) as i64),
+    };
+
+    let interactive = std::io::stdout().is_terminal();
+    match cli.command {
+        Some(Command::List { json }) => list(opts, json, cli.sort),
+        Some(Command::Stream) => stream(opts, Duration::from_millis(cli.interval.max(200))),
+        Some(Command::Focus { pid }) => focus(pid),
+        Some(Command::New {
+            agent,
+            dir,
+            command,
+            list,
+        }) => new_agent(opts, agent, dir, command, list),
+        Some(Command::Jira {
+            json,
+            assign,
+            to,
+            new,
+            autopilot,
+            assignee,
+            status,
+            project,
+        }) => jira_command(
+            opts,
+            json,
+            assign,
+            (to, new),
+            autopilot,
+            Narrow {
+                assignee,
+                status,
+                project,
+            },
+        ),
+        Some(Command::Send {
+            pid,
+            text,
+            force,
+            dry_run,
+        }) => send_prompt(opts, pid, &text.join(" "), force, dry_run),
+        Some(Command::Answer {
+            pid,
+            choice,
+            json,
+            force,
+        }) => answer_prompt(opts, pid, choice, json, force),
+        // The dashboard needs a terminal; fall back to a table when piped.
+        _ if !interactive => list(opts, false, cli.sort),
+        _ => tui::run(opts, Duration::from_millis(cli.interval.max(200)), cli.sort),
+    }
+}
+
+fn list(opts: Options, json: bool, sort: Sort) -> Result<()> {
+    let mut collector = Collector::new(opts);
+    collector.prime();
+    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_millis(250)));
+    let snapshot = collector.collect();
+    if json {
+        output::print_json(&snapshot, sort)
+    } else {
+        output::print_table(&snapshot, sort)
+    }
+}
+
+/// Keeps collecting and prints a JSON line per snapshot until stdout closes.
+fn stream(opts: Options, interval: Duration) -> Result<()> {
+    let mut collector = Collector::new(opts);
+    collector.prime();
+    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_millis(250)));
+    let mut out = std::io::stdout().lock();
+    loop {
+        let snapshot = collector.collect();
+        if let Err(e) = output::write_stream(&mut out, &snapshot) {
+            // The reader went away: that's how a stream ends.
+            if e.kind() == std::io::ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(e.into());
+        }
+        std::thread::sleep(interval);
+    }
+}
+
+/// Brings the terminal pane that hosts an agent to the front.
+fn focus(pid: u32) -> Result<()> {
+    let pane = send::locate(pid)?;
+    send::focus(&pane)?;
+    println!("focused {}", pane.describe());
+    Ok(())
+}
+
+fn new_agent(
+    opts: Options,
+    agent: Option<AgentKind>,
+    dir: Option<std::path::PathBuf>,
+    command: Option<String>,
+    list: bool,
+) -> Result<()> {
+    let running = Collector::new(opts).collect().agents;
+    if list {
+        #[derive(serde::Serialize)]
+        struct Choice {
+            kind: AgentKind,
+            name: &'static str,
+            command: String,
+        }
+        #[derive(serde::Serialize)]
+        struct Options {
+            agents: Vec<Choice>,
+            folders: Vec<launch::Folder>,
+        }
+        let agents = launch::available(&running)
+            .into_iter()
+            .map(|kind| Choice {
+                kind,
+                name: kind.display_name(),
+                command: launch::default_command(kind, &running),
+            })
+            .collect();
+        let mut folders = launch::folders(&running);
+        folders.truncate(40);
+        let out = Options { agents, folders };
+        println!("{}", serde_json::to_string(&out)?);
+        return Ok(());
+    }
+    let Some(kind) = agent else {
+        bail!("which agent? e.g. `agent-boards new claude ~/code/app`");
+    };
+    let dir = match dir {
+        Some(d) => d,
+        None => std::env::current_dir()?,
+    };
+    let dir = dir.canonicalize().unwrap_or(dir);
+    let command = command.unwrap_or_else(|| launch::default_command(kind, &running));
+    let launched = launch::spawn(&dir, &command)?;
+    println!(
+        "started `{command}` in {} ({})",
+        util::short_path(&dir),
+        launched.place
+    );
+    Ok(())
+}
+
+fn send_prompt(opts: Options, pid: u32, text: &str, force: bool, dry_run: bool) -> Result<()> {
+    let snapshot = Collector::new(opts).collect();
+    let agent = snapshot
+        .agents
+        .iter()
+        .find(|a| a.pid == pid)
+        .ok_or_else(|| anyhow!("no running agent with pid {pid}; see `agent-boards list`"))?;
+    let who = format!("{} · {} (pid {pid})", agent.kind.label(), agent.project);
+    if !force && let Some(why) = send::refusal(agent.status) {
+        bail!("{who} {why}; use --force to send anyway");
+    }
+    let pane = send::locate(pid)?;
+    if dry_run {
+        println!("would send to {who} via {}", pane.describe());
+        return Ok(());
+    }
+    send::send(&pane, text)?;
+    println!("sent to {who} via {}", pane.describe());
+    Ok(())
+}
+
+/// Lists the choices of the prompt an agent shows, or picks one.
+fn answer_prompt(
+    opts: Options,
+    pid: u32,
+    choice: Option<String>,
+    json: bool,
+    force: bool,
+) -> Result<()> {
+    let snapshot = Collector::new(opts).collect();
+    let agent = snapshot.agents.iter().find(|a| a.pid == pid);
+    let who = agent.map_or_else(
+        || format!("pid {pid}"),
+        |a| format!("{} · {} (pid {pid})", a.kind.label(), a.project),
+    );
+    // Keys meant for a prompt would land in the agent's input box (or interrupt it)
+    // when it isn't showing one.
+    if !force {
+        let agent = agent
+            .ok_or_else(|| anyhow!("no running agent with pid {pid}; see `agent-boards list`"))?;
+        if agent.status != model::Status::Input {
+            bail!("{who} isn't waiting on a prompt; use --force to go ahead anyway");
+        }
+    }
+    let pane = send::locate(pid)?;
+    let Some(key) = choice else {
+        let prompt = answer::read(&send::screen(&pane)?);
+        if json {
+            println!("{}", serde_json::to_string(&prompt)?);
+            return Ok(());
+        }
+        let Some(prompt) = prompt else {
+            bail!("{who} shows no prompt with choices");
+        };
+        println!(
+            "{who} asks: {}",
+            prompt.question.as_deref().unwrap_or("(no question shown)")
+        );
+        for c in &prompt.choices {
+            let mark = if c.selected { "❯" } else { " " };
+            println!("  {mark} {}  {}", c.key, c.label);
+        }
+        return Ok(());
+    };
+    let picked = answer::pick(&pane, &key)?;
+    println!("answered {who}: {}", picked.label);
+    Ok(())
+}
+
+/// `jira --assignee/--status/--project`, as given.
+struct Narrow {
+    assignee: Option<String>,
+    status: Option<String>,
+    project: Option<String>,
+}
+
+fn jira_command(
+    opts: Options,
+    json: bool,
+    assign: Option<String>,
+    (to, new): (Option<u32>, Option<AgentKind>),
+    autopilot: bool,
+    narrow: Narrow,
+) -> Result<()> {
+    use dispatch::{Candidate, Dispatcher};
+    let mut collector = Collector::new(opts);
+    collector.prime();
+    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_millis(250)));
+    let mut d = Dispatcher::new();
+    if let Some(e) = &d.error {
+        bail!("{e}");
+    }
+    let mut filters = d.filters.clone();
+    if let Some(a) = &narrow.assignee {
+        filters.assignee = jira::Assignee::parse(a);
+    }
+    if let Some(s) = &narrow.status {
+        filters.status = jira::Statuses::parse(s);
+    }
+    if let Some(p) = &narrow.project {
+        filters.project = jira::Filters::project(p);
+    }
+    d.set_filters(filters);
+    if autopilot && !d.autopilot_ok() {
+        bail!(
+            "autopilot only hands out your own tickets: leave out --assignee, or use --assignee me"
+        );
+    }
+    d.active = true;
+    // Waits for the first answer from Jira; a first sign-in in the browser can take minutes.
+    let mut agents = collector.collect().agents;
+    let started = std::time::Instant::now();
+    let mut told = false;
+    loop {
+        d.tick(&agents);
+        if d.fetched.is_some() {
+            break;
+        }
+        if let Some(e) = &d.error {
+            bail!("{e}");
+        }
+        if !told && let Some(address) = mcp::signing_in() {
+            told = true;
+            eprintln!("Sign in to Atlassian in the browser window that opened.");
+            if !address.is_empty() {
+                eprintln!("If none did, open: {address}");
+            }
+        }
+        if started.elapsed() > Duration::from_secs(600) {
+            bail!("Jira didn't answer within ten minutes");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    if let Some(key) = assign {
+        let plan = d
+            .plans
+            .iter()
+            .find(|p| p.ticket.key.eq_ignore_ascii_case(&key))
+            .ok_or_else(|| anyhow!("{key} isn't among the tickets the JQL finds"))?
+            .clone();
+        let who = match (to, new) {
+            (Some(pid), _) => plan
+                .candidates
+                .iter()
+                .find(|c| matches!(c, Candidate::Agent { pid: p, .. } if *p == pid))
+                .cloned()
+                .ok_or_else(|| anyhow!("pid {pid} isn't a free agent"))?,
+            (None, Some(kind)) => {
+                let (dir, _) = plan
+                    .folder
+                    .clone()
+                    .ok_or_else(|| anyhow!("no folder known for {key}: map it in jira.json"))?;
+                Candidate::New { kind, dir }
+            }
+            (None, None) => plan
+                .folder
+                .as_ref()
+                .and(plan.candidates.first())
+                .cloned()
+                .ok_or_else(|| anyhow!("no folder or free agent for {key}: use --to PID"))?,
+        };
+        let note = d.assign(&plan.ticket.key, &who, &agents, false);
+        if note.error {
+            bail!("{}", note.text);
+        }
+        println!("{}", note.text);
+        // A new session gets the ticket once it is up.
+        if matches!(who, Candidate::New { .. }) {
+            let until = std::time::Instant::now() + Duration::from_secs(100);
+            while std::time::Instant::now() < until && d.pending_starts() > 0 {
+                std::thread::sleep(Duration::from_secs(2));
+                agents = collector.collect().agents;
+                for n in d.tick(&agents) {
+                    println!("{}", n.text);
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    if autopilot {
+        d.autopilot = true;
+        println!(
+            "autopilot: watching `{}` every {}s; Ctrl-C stops",
+            d.jql(),
+            d.config.as_ref().map_or(120, |c| c.poll().as_secs())
+        );
+        loop {
+            agents = collector.collect().agents;
+            for n in d.tick(&agents) {
+                let at = chrono::Local::now().format("%H:%M:%S");
+                if n.error {
+                    eprintln!("{at} ✕ {}", n.text);
+                } else {
+                    println!("{at} {}", n.text);
+                }
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+
+    if json {
+        #[derive(serde::Serialize)]
+        struct Row<'a> {
+            ticket: &'a jira::Ticket,
+            folder: Option<&'a std::path::Path>,
+            why: Option<&'a str>,
+            working: Option<&'a str>,
+            assigned: Option<&'a dispatch::Assignment>,
+            candidates: Vec<String>,
+        }
+        let rows: Vec<Row> = d
+            .plans
+            .iter()
+            .map(|p| Row {
+                ticket: &p.ticket,
+                folder: p.folder.as_ref().map(|(f, _)| f.as_path()),
+                why: p.folder.as_ref().map(|(_, w)| w.as_str()),
+                working: p.working.as_ref().map(|(_, w)| w.as_str()),
+                assigned: d.ledger.of(&p.ticket.key),
+                candidates: p.candidates.iter().map(Candidate::describe).collect(),
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
+    if d.plans.is_empty() {
+        println!("No tickets match `{}`.", d.jql());
+        return Ok(());
+    }
+    // Whose they are only says something when they aren't all yours.
+    let whose = d.filters.assignee != jira::Assignee::Me;
+    for p in &d.plans {
+        let folder = p
+            .folder
+            .as_ref()
+            .map(|(f, _)| util::file_name(f))
+            .unwrap_or_else(|| "?".into());
+        let next = if let Some((_, w)) = &p.working {
+            format!("in progress: {w}")
+        } else if let Some(a) = d.ledger.of(&p.ticket.key) {
+            format!(
+                "assigned to {} {}",
+                a.kind.label(),
+                if a.finished { "(done)" } else { "" }
+            )
+        } else if p.folder.is_none() {
+            "no folder known: map it in jira.json, or --assign with --to".into()
+        } else {
+            p.candidates
+                .first()
+                .map(|c| format!("→ {}", c.describe()))
+                .unwrap_or_else(|| "no free agent".into())
+        };
+        let assignee = if whose {
+            let name = p.ticket.assignee.as_ref().map_or("-", |a| a.name.as_str());
+            format!("{:<18} ", util::truncate(name, 18))
+        } else {
+            String::new()
+        };
+        println!(
+            "{:<10} {:<12} {assignee}{:<48} {:<22} {}",
+            p.ticket.key,
+            util::truncate(&p.ticket.status, 12),
+            util::truncate(&p.ticket.summary, 48),
+            util::truncate(&folder, 22),
+            next
+        );
+    }
+    Ok(())
+}

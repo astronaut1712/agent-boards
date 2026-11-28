@@ -1,0 +1,349 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use chrono::{DateTime, Duration, Utc};
+use serde_json::Value;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+pub fn home() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// `$VAR` if set and non-empty, otherwise `~/<default>`.
+pub fn env_dir(var: &str, default: &str) -> PathBuf {
+    match std::env::var_os(var) {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => home().join(default),
+    }
+}
+
+pub fn from_epoch_secs(secs: u64) -> DateTime<Utc> {
+    DateTime::from_timestamp(secs as i64, 0).unwrap_or_default()
+}
+
+pub fn from_epoch_ms(ms: i64) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp_millis(ms)
+}
+
+pub fn from_system_time(t: SystemTime) -> DateTime<Utc> {
+    DateTime::<Utc>::from(t)
+}
+
+pub fn mtime(path: &Path) -> Option<DateTime<Utc>> {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .map(from_system_time)
+}
+
+/// Parses a timestamp given either as an RFC 3339 string or as epoch milliseconds.
+pub fn parse_ts(v: &Value) -> Option<DateTime<Utc>> {
+    match v {
+        Value::String(s) => DateTime::parse_from_rfc3339(s)
+            .ok()
+            .map(|d| d.with_timezone(&Utc)),
+        Value::Number(n) => n.as_i64().and_then(from_epoch_ms),
+        _ => None,
+    }
+}
+
+pub fn later(a: Option<DateTime<Utc>>, b: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+pub fn str_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+/// Text of a message `content` that is either a plain string or a list of `{type: "text", text}` blocks.
+pub fn content_text(content: &Value) -> Option<String> {
+    match content {
+        Value::String(s) => Some(s.clone()).filter(|s| !s.trim().is_empty()),
+        Value::Array(parts) => {
+            let text: Vec<&str> = parts
+                .iter()
+                .filter(|p| {
+                    p.get("type")
+                        .and_then(Value::as_str)
+                        .is_none_or(|t| t == "text" || t == "input_text" || t == "output_text")
+                })
+                .filter_map(|p| p.get("text").and_then(Value::as_str))
+                .collect();
+            Some(text.join("\n")).filter(|s| !s.trim().is_empty())
+        }
+        _ => None,
+    }
+}
+
+/// Truncates to `max` display columns, ending with `…` when something was cut.
+pub fn truncate(s: &str, max: usize) -> String {
+    if s.width() <= max {
+        return s.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut width = 0;
+    for ch in s.chars() {
+        let w = ch.width().unwrap_or(0);
+        if width + w > max - 1 {
+            break;
+        }
+        out.push(ch);
+        width += w;
+    }
+    out.push('…');
+    out
+}
+
+/// Collapses all whitespace to single spaces, masks credentials, and truncates to `max` columns.
+pub fn one_line(s: &str, max: usize) -> String {
+    // Only look at a prefix: prompts and tool outputs can be huge.
+    let prefix: String = s.chars().take(max.saturating_mul(4) + 64).collect();
+    let collapsed = prefix.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate(&redact(&collapsed), max)
+}
+
+pub fn fmt_duration(d: Duration) -> String {
+    let secs = d.num_seconds().max(0);
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60)
+    } else {
+        format!("{}d{}h", secs / 86_400, (secs % 86_400) / 3600)
+    }
+}
+
+pub fn fmt_ago(t: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    match t {
+        Some(t) => fmt_duration(now - t),
+        None => "-".into(),
+    }
+}
+
+/// Short counts: `950`, `1.2k`, `55k`, `80.8M`, `241M`, `3.9B`.
+pub fn fmt_tokens(n: u64) -> String {
+    let f = n as f64;
+    if n >= 1_000_000_000 {
+        format!("{:.1}B", f / 1e9)
+    } else if n >= 100_000_000 {
+        format!("{:.0}M", f / 1e6)
+    } else if n >= 1_000_000 {
+        format!("{:.1}M", f / 1e6)
+    } else if n >= 10_000 {
+        format!("{}k", n / 1_000)
+    } else if n >= 1_000 {
+        format!("{:.1}k", f / 1e3)
+    } else {
+        n.to_string()
+    }
+}
+
+pub fn fmt_bytes(n: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    let mb = n as f64 / MB;
+    if mb >= 1024.0 {
+        format!("{:.1}G", mb / 1024.0)
+    } else {
+        format!("{mb:.0}M")
+    }
+}
+
+/// Replaces the home directory prefix with `~`.
+pub fn short_path(p: &Path) -> String {
+    let home = home();
+    match p.strip_prefix(&home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => p.display().to_string(),
+    }
+}
+
+pub fn project_name(cwd: Option<&Path>) -> String {
+    let Some(cwd) = cwd else {
+        return "?".into();
+    };
+    if cwd == home() {
+        return "~".into();
+    }
+    cwd.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| cwd.display().to_string())
+}
+
+pub fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Lists the immediate entries of `dir`, ignoring errors.
+pub fn read_dir(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect())
+        .unwrap_or_default()
+}
+
+const SECRET_NAMES: [&str; 10] = [
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "API_KEY",
+    "APIKEY",
+    "ACCESS_KEY",
+    "PRIVATE_KEY",
+    "CREDENTIAL",
+    "AUTHORIZATION",
+];
+const SECRET_PREFIXES: [&str; 10] = [
+    "sk-",
+    "sk_",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxp-",
+    "AIza",
+];
+
+fn secret_name(name: &str) -> bool {
+    let upper = name
+        .trim_start_matches('-')
+        .to_ascii_uppercase()
+        .replace('-', "_");
+    SECRET_NAMES.iter().any(|s| upper.contains(s))
+}
+
+/// Masks things that look like credentials in a command line, so the board is safe to
+/// screen-share: `GITHUB_TOKEN=…`, `--api-key …`, `Bearer …`, `https://user:pass@host`, `sk-…`,
+/// `?access_token=…`.
+pub fn redact(cmd: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut mask_next = false;
+    for tok in cmd.split(' ') {
+        if mask_next && !tok.is_empty() {
+            out.push("***".into());
+            mask_next = false;
+            continue;
+        }
+        if let Some(masked) = redact_query(tok) {
+            out.push(masked);
+            continue;
+        }
+        if let Some((name, value)) = tok.split_once('=')
+            && !value.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            && secret_name(name)
+        {
+            out.push(format!("{name}=***"));
+            continue;
+        }
+        if (tok.starts_with('-') && secret_name(tok))
+            || tok.eq_ignore_ascii_case("bearer")
+            || tok.eq_ignore_ascii_case("basic")
+        {
+            mask_next = true;
+            out.push(tok.to_owned());
+            continue;
+        }
+        let bare = tok.trim_matches(|c| c == '"' || c == '\'');
+        if bare.len() >= 20 && SECRET_PREFIXES.iter().any(|p| bare.starts_with(p)) {
+            out.push("***".into());
+            continue;
+        }
+        // scheme://user:password@host
+        if let Some(scheme) = tok.find("://")
+            && let Some(at) = tok[scheme + 3..].find('@')
+            && let Some(colon) = tok[scheme + 3..scheme + 3 + at].find(':')
+        {
+            let start = scheme + 3 + colon + 1;
+            out.push(format!("{}***{}", &tok[..start], &tok[scheme + 3 + at..]));
+            continue;
+        }
+        out.push(tok.to_owned());
+    }
+    out.join(" ")
+}
+
+/// Masks secret-looking query parameters: `…?login_token=abc&page=2` → `…?login_token=***&page=2`.
+fn redact_query(tok: &str) -> Option<String> {
+    let (head, query) = match tok.split_once('?') {
+        Some((head, query)) => (Some(head), query),
+        None if tok.contains('&') => (None, tok),
+        None => return None,
+    };
+    let mut changed = false;
+    let pairs: Vec<String> = query
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((k, v)) if !v.is_empty() && secret_name(k) => {
+                changed = true;
+                format!("{k}=***")
+            }
+            _ => pair.to_owned(),
+        })
+        .collect();
+    let query = pairs.join("&");
+    changed.then(|| match head {
+        Some(head) => format!("{head}?{query}"),
+        None => query,
+    })
+}
+
+/// A tool call rendered as `Name: most-informative-argument`.
+pub fn describe_tool(name: &str, input: Option<&Value>) -> String {
+    const KEYS: [&str; 10] = [
+        "command",
+        "cmd",
+        "file_path",
+        "path",
+        "absolute_path",
+        "pattern",
+        "url",
+        "query",
+        "description",
+        "prompt",
+    ];
+    let arg = input.and_then(|input| {
+        // Some agents store arguments as a JSON-encoded string.
+        let parsed;
+        let input = match input {
+            Value::String(s) => match serde_json::from_str::<Value>(s) {
+                Ok(v) if v.is_object() => {
+                    parsed = v;
+                    &parsed
+                }
+                _ => return Some(s.clone()),
+            },
+            other => other,
+        };
+        KEYS.iter().find_map(|k| match input.get(*k)? {
+            Value::String(s) => Some(s.clone()),
+            Value::Array(items) => Some(
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            _ => None,
+        })
+    });
+    match arg.filter(|a| !a.trim().is_empty()) {
+        Some(arg) => format!("{name}: {}", one_line(&redact(&arg), 100)),
+        None => name.to_string(),
+    }
+}

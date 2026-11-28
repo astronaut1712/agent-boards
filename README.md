@@ -1,0 +1,582 @@
+# agent-boards
+
+A terminal dashboard for the AI coding agents running on your machine. It finds agent
+processes, reads each agent's own session files, and tells you which ones are working,
+which finished and are waiting for your next prompt, and which are blocked on an approval.
+
+It works with Claude Code, Codex, Kiro, Gemini CLI and Antigravity (`agy`), and shows other
+agent CLIs as processes. Besides watching, it can:
+
+- show the agents as animated cards, as a graph of providers and their sessions, or as a
+  table, with what each one is doing (thinking, which tool, waiting on you) and its
+  sub-agents
+- chart each provider's token use over the last 24 hours, 7 days and 30 days
+- type a prompt into an agent that waits, answer its permission prompt, zoom into its
+  terminal tab, or start a new agent in a new tab
+- list your Jira tickets with the folder and agent that fit each, and hand them out by hand
+  or with autopilot
+- put the agents in the MacBook notch, with buttons on its notifications (macOS)
+
+## Install
+
+From a [release](https://github.com/astronaut1712/agent-boards/releases), for macOS (Apple
+silicon or Intel) or Linux (x86_64 or arm64, static):
+
+```sh
+# Apple silicon; Intel Macs: x86_64-apple-darwin; Linux: x86_64- or aarch64-unknown-linux-musl
+curl -fsSL https://github.com/astronaut1712/agent-boards/releases/latest/download/agent-boards-aarch64-apple-darwin.tar.gz | tar xz
+mkdir -p ~/.local/bin && install -m 755 agent-boards-aarch64-apple-darwin/agent-boards ~/.local/bin/
+
+# the notch app (macOS, for both kinds of Mac)
+curl -fsSLO https://github.com/astronaut1712/agent-boards/releases/latest/download/AgentNotch-macos.zip
+ditto -x -k AgentNotch-macos.zip ~/Applications && open ~/Applications/AgentNotch.app
+```
+
+The app finds agent-boards in `~/.local/bin`, `/usr/local/bin`, `/opt/homebrew/bin`,
+`~/.cargo/bin` or on `PATH`. A release's notes say whether its macOS files are signed and
+notarized by Apple (see [Signing and notarizing](#signing-and-notarizing)). When they aren't,
+macOS won't open one downloaded with a browser until `xattr -dr com.apple.quarantine <file>`
+lifts its quarantine (`curl` doesn't quarantine). Each release has a `SHA256SUMS` file to
+check the downloads with `shasum -a 256 -c SHA256SUMS --ignore-missing`.
+
+From source:
+
+```sh
+make install                    # same as: cargo install --path . --locked
+make install PREFIX=~/.local    # put the binary in ~/.local/bin instead of ~/.cargo/bin
+make install-notch              # agent-boards plus the notch app (see Notch)
+```
+
+Building needs Rust 1.89 or later. agent-boards is developed and tested on macOS. Some
+features need more:
+
+- sending or answering a prompt, zooming into a tab and jumping to it: the agent has to run
+  in tmux or WezTerm
+- Jira: Node.js 18 or later (for Atlassian's MCP server), or a Jira API token
+- the notch app: the Xcode command line tools (`xcode-select --install`)
+
+Other tasks: `make lint` (rustfmt check + clippy, warnings fail), `make test`, `make fmt`,
+`make run ARGS="list --json"`, `make uninstall`. Run `make` to list them all.
+
+### Releasing
+
+Pushing a version tag publishes a release (`.github/workflows/release.yml`):
+
+```sh
+# set the new version in Cargo.toml, then:
+cargo build && git commit -am "Release 0.2.0"   # Cargo.lock takes the new version too
+git tag v0.2.0 && git push origin main v0.2.0
+```
+
+The workflow checks that the tag matches the version in `Cargo.toml`, runs `make lint` and
+the tests, builds agent-boards for macOS (Apple silicon and Intel) and Linux (x86_64 and
+arm64, static with musl) and the notch app for both kinds of Mac, then publishes them with a
+`SHA256SUMS` file and release notes generated from the commits. A tag with a `-` in it
+(`v0.3.0-rc.1`) makes a pre-release. Running the workflow again for a tag replaces the
+release's files. It builds with the Rust version pinned in the workflow (`RUST_VERSION`), so
+bump that along with the one you develop with.
+
+### Signing and notarizing
+
+Without more setup, the macOS files are ad-hoc signed, and macOS refuses to open them when
+they were downloaded with a browser. With an Apple Developer ID, the workflow signs the two
+macOS binaries and the notch app (hardened runtime, secure timestamp), has Apple notarize
+them, and staples the ticket to the app; macOS then opens them like any other app. A bare
+binary can't hold a ticket, so macOS looks the binary's up online the first time it runs.
+
+1. Join the [Apple Developer Program](https://developer.apple.com/programs/) (paid, yearly).
+2. Create a **Developer ID Application** certificate: in Xcode, Settings → Accounts → your
+   team → Manage Certificates → `+`; or at developer.apple.com → Certificates. Then, in
+   Keychain Access, export it with its private key as a `.p12` file with a password.
+3. Get credentials for Apple's notary service, one of:
+   - an app-specific password for your Apple ID (account.apple.com → Sign-In and Security →
+     App-Specific Passwords), with your Team ID (developer.apple.com → Account →
+     Membership details)
+   - an App Store Connect API key (App Store Connect → Users and Access → Integrations →
+     Team Keys, with the Developer role): the `.p8` file, its key ID and the issuer ID
+4. Store them as the repository's secrets:
+
+   ```sh
+   base64 -i DeveloperID.p12 | gh secret set MACOS_CERTIFICATE
+   gh secret set MACOS_CERTIFICATE_PASSWORD     # asks for the value
+   # an Apple ID with an app-specific password:
+   gh secret set APPLE_ID
+   gh secret set APPLE_APP_PASSWORD
+   gh secret set APPLE_TEAM_ID
+   # or an API key instead:
+   gh secret set APPLE_API_KEY < AuthKey_ABC123XYZ.p8
+   gh secret set APPLE_API_KEY_ID
+   gh secret set APPLE_API_ISSUER
+   ```
+
+From the next tag on, the macOS files are signed and notarized, and the release notes say
+so. If Apple rejects one, the job fails, prints Apple's log, and nothing is published. The
+certificate only ever sits in a keychain that is made for the job and deleted after it
+(`.github/scripts/macos-sign.sh`).
+
+## Usage
+
+```sh
+agent-boards                    # live dashboard
+agent-boards list               # print a table once (also used automatically when piped)
+agent-boards list --json        # machine-readable, e.g. for a status bar
+agent-boards stream             # one JSON line per refresh, for other programs (see Notch)
+agent-boards focus <pid>        # bring the agent's WezTerm or tmux pane to the front
+agent-boards send <pid> "text"  # type a prompt into a waiting agent (see Sending a prompt)
+agent-boards answer <pid>       # the choices of the prompt the agent shows; `answer <pid> 2` picks one
+agent-boards new codex ~/code/app   # start an agent in a new terminal tab
+agent-boards jira               # Jira tickets and which agent could take each (see Jira)
+agent-boards -a claude,codex    # only some agents
+agent-boards --idle-after 300   # "waiting" turns into "idle" after 5 minutes
+agent-boards -s recent          # sort: attention (default), recent, agent, project, cpu, uptime
+agent-boards -i 1000            # refresh every second (default: 1500 ms)
+```
+
+Dashboard keys: arrows or `h/j/k/l` move between agents, `p` types a prompt for the selected
+agent, `z` (or space) zooms into the agent's tab, `n` starts a new agent, `t` opens Jira, `v`
+(or `tab`) cycles board → graph → table, `enter` toggles the details pane, `s` cycles the
+sort, `f` cycles the agent filter, `r` refreshes now, `q` quits. The Jira view has keys of its
+own, listed in its footer (see [Jira](#jira-suggesting-and-assigning-tickets)).
+
+The mouse works too: click a card, a table row, or a session or provider in the graph to
+select it, and scroll to move the selection. While agent-boards has the mouse, hold `Shift`
+(`Option` in iTerm2) to select text in the terminal.
+
+The board uses 24-bit color when the terminal advertises it (`COLORTERM=truecolor`, iTerm2,
+WezTerm, Ghostty, kitty, VS Code, ...) and falls back to the 256-color palette otherwise.
+Run with `COLORTERM=truecolor` to force it.
+
+## The dashboard
+
+### Board
+
+Each agent is a card on the board, with a pixel-art mascot for its kind:
+
+```
+ ✶ agent-boards   3 agents   ◆ 1 input   ● 2 working                              board · 12:19:30
+╭ ⠙ WORKING ──────────────────────────── claude ╮╭ ◆ INPUT ────────────────────────────── kiro ╮
+│ ▄██████▄ ✶  web-app                            ││  ▄████▄  !  api-server                      │
+│ █▀▀██▀▀█    Fix login redirect                 ││ ██▀██▀██    Add rate limiting               │
+│ ▀██████▀ ·  ⠙ Bash: npm test -- auth           ││ ████████    ! approve: npm run migrate      │
+│  ▀ ▀▀ ▀     claude-opus-5-5 · 3s ago · ⌥ main  ││ ▀ ▀▀ ▀▀     claude-opus-5.5 · 1s ago        │
+│ ctx 125k  cpu ▁▂▅▇▅▃▂▁▂▃▅▇█▅▃ 12%              ││ ctx ━━━━━━──── 59%  cpu ▁▁▁▂▁▁▁▁ 0.4%      │
+╰────────────────────────────── pid 4242 · up 2h╯╰───────────────────────────── pid 4343 · up 1d╯
+```
+
+The cards are animated. A working mascot bobs and a light runs around its border. What it
+works on shows in the badge: `THINKING` while the model is answering, with thought bubbles
+(`· ∘ ○`) rising beside the mascot, or the tool it is running (`$ BASH`, `± EDIT`, `≡ READ`,
+`⌕ GREP`, `◎ WEBFETCH`, `↳ TASK`) with a turning wheel (`◐`), the tool's argument and how
+long it has been at it. A card that needs your input pulses and its mascot shakes. Waiting
+agents show `✓` and their last reply. Idle mascots sleep, and a failed turn turns the card
+red. New agents fade in, a status change flashes the border, and an agent whose process
+exits fades out in gray for a few seconds. The bottom line of each card shows context usage
+and a CPU sparkline. `v` switches to the graph view, then to a compact table.
+
+Under the cards, an overview fills the screen down to the details pane, which sits right
+above the footer:
+
+- **activity**: one lane per agent over the last minutes (up to 15, growing as the dashboard
+  runs), colored by what it was doing: thinking, running a tool, waiting for you, needing
+  input. The icon of each tool call (`$`, `±`, `≡`…) marks where it started
+- **recent**: a feed of what changed: status changes, each new tool call, sub-agents starting
+  and finishing, agents starting and exiting. It opens with what every agent was last doing
+- **last 24h** (wide terminals): tokens per hour for each provider, with the day's total
+- **waiting on you**: agents that need an answer first, then the longest waiting, and totals
+  for everything running (agents, tool calls, sub-agents, CPU, memory)
+
+Clicking a lane, a feed line or a waiting agent selects that agent.
+
+### Graph
+
+The graph groups sessions by provider. The provider sits in the middle of its group as a
+large mascot, with a count of its sessions per status underneath. Every session is a small
+mascot of its own on either side, linked to the provider:
+
+- a session's mascot moves with its status: thought bubbles rise beside it while the model is
+  thinking, a wheel turns while it runs a tool, it shakes with `!` when it needs your input,
+  shows `✓` when it has finished and waits for your next prompt, sleeps with a rising `z`
+  when idle, and turns red with `✕` after a failed turn
+- next to it are three lines: the project; what the session is doing (`thinking 12s` and the
+  session title, or the tool with its argument, such as `$ Bash 25s  npm test`, or the
+  approval it waits for); then the model, time since the last activity and the git branch,
+  as far as they fit
+- links carry traffic while the model is thinking: requests stream toward the provider and
+  responses come back. While a tool runs the link goes still, since the work is local. Quiet
+  sessions have dashed links, blocked ones pulse pink
+- a ring breathes around a provider that has busy or blocked sessions, and the group's frame
+  pulses pink while one of them needs input
+- sub-agents hang under their session on branches that leave its mascot (`├──◐ Explore
+  Read: src/auth.ts`). A spark runs down the branch of a sub-agent that is still at work, and
+  its icon shows what it does: `∘` thinking, `◐` running a tool, `!` waiting for approval,
+  `✓` done, `✕` failed. Up to three are listed, then `+N more`; when rows run short they
+  collapse into a chain after the project name (`╌●╌●╌·`)
+- dotted links join an agent to the agent that started it (Kiro running `codex exec`, say)
+  and agents working in the same folder, which may step on each other's changes; related
+  sessions are placed on the same side so these links stay short
+
+When the screen is too short, the graph packs tighter in steps: the groups lose their frames
+and the providers become one-line labels, then the blank rows between sessions go, then the
+sub-agent rows, and at last each session gets a single line with a status symbol instead of
+a mascot. If even that doesn't fit, each side shows the sessions that need attention first
+and counts the rest as `+N more`. `Enter` hides the details pane and gives the graph more
+room.
+
+### Usage charts
+
+Select a provider in the graph (arrow keys stop on it before its sessions; `g` jumps to the
+first one) and the details pane shows its usage instead:
+
+```
+╭ Claude Code · usage ────────────────────────────────────────────────────────────────── updated 1s ago ╮
+│ 24h  267M tokens     peak 80.8M    7d  525M tokens       peak 267M    30d  3.9B tokens      peak 389M │
+│                    █                                       ███               █▇   ▁                   │
+│                    ██                                      ███              ███   █                ▄  │
+│                ▆   ██                              ▁▁▁ ▅▅▅ ███        ▇▃    ███▁  █  ▁  ▆▅  ▅      █  │
+│                █  ▄██▃                             ███ ███ ███        ██    ████ ██  █  ██▃▂█    ▄▇█  │
+│ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁██▅▁████▁▂           ▁▁▁ ▁▁▁ ▁▁▁ ▁▁▁ ███ ███ ███        ██▁▁▅▇████▁███▄█▁▁█████▁▁▁▁███  │
+│      00:00 06:00 12:00 18:00       Sat Sun Mon Tue Wed Thu Fri        Oct 29     Nov 12       Nov 27  │
+│ in 3.1M  cache 263M  out 783k      in 7.7M  cache 515M  out 1.7M      in 53.9M  cache 3.8B  out 12.3M │
+│ 1.1k requests · 9 sessions         2.7k requests · 26 sessions        18k requests · 281 sessions     │
+│ opus-5-5 100%                      opus-5-5 100%                      opus-5-5 98% · haiku-5-5 2%     │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+Tokens per hour over the last 24 hours, and per day over the last 7 and 30 days (today
+included), with the split between fresh input, cache reads and output, the number of model
+responses and sessions, and each model's share. Narrow terminals show fewer charts. The logs
+are read in the background the first time a provider is selected (a second or two for 600 MB
+of Claude transcripts), then only what was appended, once a minute while the pane is open or
+on `r`. Only providers with a running session appear in the graph, so only those can be
+selected.
+
+| Provider | Counted from |
+| --- | --- |
+| Claude Code | `usage` of each API response in session and sub-agent transcripts (repeated lines of the same response count once). Claude Code deletes transcripts after 30 days by default (`cleanupPeriodDays`), so the oldest days may be missing |
+| Codex CLI | growth of `total_token_usage` between `token_count` events of each rollout; compressed archived sessions are skipped |
+| Kiro CLI | credits in the `usage_summary` record of each turn; Kiro logs no tokens. The legacy SQLite history isn't counted |
+| Gemini CLI | `tokens` of model messages in chat files, sub-agent chats included |
+| Antigravity CLI | token counts in the step metadata of `conversations/<id>.db`, retried generations included |
+
+No costs are shown: the logs don't record them per request.
+
+## Starting a new agent
+
+Press `n` in the dashboard (or `+` in the open notch) to start an agent in a new terminal
+tab:
+
+- pick the agent with `←`/`→` (the ones running here or with their data on this machine)
+- pick a folder: the list starts with folders agents worked in, newest first (where agents
+  run now, then past Claude, Codex, Kiro, Gemini and Antigravity sessions from the last 90
+  days, with who worked there and when). Typing filters it; a path such as `~/code/` lists
+  that folder's subfolders, and `tab` completes the selected one so you can go deeper. The
+  notch also has "Choose folder…" for a Finder dialog
+- `enter` opens a new tab in that folder and types the command into it, as if you had: the
+  agent gets your shell's `PATH` and setup, and the tab stays open when it exits. The command
+  is the agent's CLI plus the on/off switches a running session of it was started with
+  (`kiro-cli --v3`, say); `ctrl-e` edits it before starting
+
+The tab opens in tmux when agent-boards runs inside tmux, otherwise in WezTerm when it is
+running, otherwise in a new Terminal.app window. From the command line:
+
+```sh
+agent-boards new claude ~/code/app                  # in a folder (default: the current one)
+agent-boards new codex . --command "codex --full-auto"
+agent-boards new --list                             # agents and recent folders, as JSON
+```
+
+## Zooming into an agent's tab
+
+Press `z` (or space) on an agent to see its terminal tab enlarged and live, colors and all,
+as it reads a few times a second (WezTerm's `cli get-text`, tmux's `capture-pane`). `←`/`→`
+switch to the other agents, `p` types a prompt to it, `enter` jumps to the real tab and `esc`
+closes. It works for agents running in WezTerm or tmux.
+
+## Sending a prompt
+
+None of the agent CLIs accept input from outside their own terminal, so agent-boards types it
+for you: it finds the tmux or WezTerm pane that hosts the agent (following the TTYs of the agent
+and its parents, so wrappers such as Kiro's shell integration are handled) and pastes the text
+there, then presses Enter.
+
+```sh
+agent-boards send 25085 "run the tests again and fix what fails"
+agent-boards send --dry-run 25085 x     # only show which pane would receive it
+```
+
+In the dashboard, select a card and press `p`, type (or paste) the prompt, and press `enter`.
+Sending is refused while the agent is working or showing its own permission prompt or
+question, because the keystrokes would interrupt it or answer that prompt; `send --force`
+overrides this. Agents running in other terminals (iTerm2, Terminal.app, Ghostty, kitty
+without tmux) can't be reached yet.
+
+## Answering a prompt
+
+When an agent shows its own permission prompt or question (status `input`), `answer` reads
+the choices off its screen and picks one the way you would: it moves the highlight with the
+arrow keys and presses Enter only once the screen shows the highlight on that choice, so a
+prompt that doesn't react gets no Enter. Lists without a highlight get the choice's number;
+`[y/n/t]` prompts get the letter and Enter. The notch's buttons use it.
+
+```sh
+agent-boards answer 25085          # Do you want to proceed?  ❯ 1 Yes  2 Yes, and don't ask…  3 No…
+agent-boards answer 25085 1        # picks "Yes"
+agent-boards answer 25085 --json   # the question and choices, for other programs
+```
+
+It refuses agents that aren't waiting on a prompt (`--force` overrides this).
+
+## Jira: suggesting and assigning tickets
+
+`t` opens the Jira view: your tickets that aren't done, refreshed every two minutes, each
+with where it belongs and who could take it:
+
+- **where**: a folder mapped in the settings (by component, label or project key), or else a
+  folder agents worked in whose name the ticket spells out (`[billing-service] …`, a
+  label `web-app`)
+- **who**: free sessions (waiting or idle) in that folder first, then a new session there,
+  then other free sessions. A ticket a running session already names in its title or prompt
+  shows as being worked on
+
+`↑`/`↓` pick a ticket, `←`/`→` an agent, and `enter` hands it over: the ticket's key, summary,
+link and description are typed in as a prompt, or a new session starts in the folder and
+gets it once it is up. `f` filters, `a` turns autopilot on or off, `o` opens the ticket in
+Jira, `r` checks Jira again and `t` goes back.
+
+### Filters
+
+`f` opens a dialog with three filters: `↑`/`↓` pick one, `←`/`→` change it, `enter` applies:
+
+- **assignee**: me (the default), unassigned, anyone, or someone seen in earlier answers
+- **status**: not done (the default), to do, in progress, done, any, or a status by name seen
+  so far (`In Review`, `Ready for QA`…)
+- **project**: all, a project seen so far, or one whose key you type
+
+The filters become the JQL sent to Jira, which the dialog shows, so each change checks Jira
+again. With a `jql` of your own in the settings, they narrow that query. The view shows the
+filters above the list, and an ASSIGNEE column once they reach beyond your own tickets.
+agent-boards asks for 50 tickets at most; the title shows `50+` when there may be more. The
+filters last until you quit; for a lasting choice, set `jql`.
+
+### Autopilot
+
+Autopilot (`a` in the view, or `agent-boards jira --autopilot` without the dashboard) hands
+out tickets by itself, under strict rules:
+
+- only tickets nobody has started (status category to do), and only with a known folder
+- only to a session in that folder that has been idle for a while (`--idle-after`, so not one
+  you are talking to), or a new one there if `autopilot_new_sessions` is on
+- one ticket per agent until it has worked on it and come back, two tickets per check at most
+- never the same ticket twice: what was handed out is kept in
+  `~/.config/agent-boards/assignments.json`
+- only your own tickets: while the assignee filter shows unassigned ones, someone else's or
+  anyone's, it waits (unless your own `jql` decides whose they are)
+
+The header shows `◉ autopilot` while it is on. It never changes anything in Jira.
+
+Ticket text is written by whoever filed the ticket and goes to the agent as its task. The
+agent's own permission prompts still apply, so think twice before using autopilot with
+agents started with `--dangerously-skip-permissions`, `--yolo` and the like.
+
+### Connecting
+
+agent-boards reads Jira through Atlassian's MCP server (`https://mcp.atlassian.com/v2/mcp`),
+started with `npx -y mcp-remote`, so it needs Node.js 18 or later. The first time, a browser
+window opens to sign in to Atlassian; mcp-remote keeps the login in `~/.mcp-auth` and
+agent-boards never sees a token. To sign in ahead of time, run
+`npx -y mcp-remote https://mcp.atlassian.com/v2/mcp` once and stop it with Ctrl-C once it says
+it's connected. A sign-in that doesn't finish isn't retried on its own (that would open
+another browser tab); `r` in the Jira view tries again. If the account reaches several sites,
+`url` picks one. Only tools that read are called.
+
+Another MCP server can take its place under `mcp`: any stdio server with Atlassian's
+`searchJiraIssuesUsingJql` or [mcp-atlassian](https://github.com/sooperset/mcp-atlassian)'s
+`jira_search`. It starts with a short environment (`HOME`, `PATH`, locale, proxy and npm
+settings) plus its `env`, where `${NAME}` stands for NAME in agent-boards' own environment, so
+tokens stay out of the file:
+
+```json
+"mcp": {
+  "command": "uvx",
+  "args": ["mcp-atlassian"],
+  "env": {
+    "JIRA_URL": "https://acme.atlassian.net",
+    "JIRA_USERNAME": "you@example.com",
+    "JIRA_API_TOKEN": "${JIRA_API_TOKEN}"
+  }
+}
+```
+
+Without MCP, the REST API works with an API token: put the site and email in the settings and
+the token in `JIRA_API_TOKEN` or the Keychain
+(`security add-generic-password -s agent-boards-jira -a you@example.com -w`). The token never
+goes in the file and isn't visible to other processes. The REST API is used when the site,
+email and token are all there and no `mcp` is set.
+
+### Settings
+
+Everything is optional. The settings live in `~/.config/agent-boards/jira.json` (under
+`$XDG_CONFIG_HOME` when that is set), and `JIRA_URL`, `JIRA_EMAIL` and `JIRA_JQL` override the
+file:
+
+```json
+{
+  "url": "https://acme.atlassian.net",
+  "email": "you@example.com",
+  "jql": "project = SHOP AND assignee = currentUser() AND statusCategory != Done",
+  "agent": "claude",
+  "folders": {
+    "SHOP": "~/code/shop/billing-service",
+    "component:Checkout": "~/code/shop/web-app",
+    "label:infra": "~/code/shop/infra"
+  },
+  "prompt": "Work on {key}: {summary}. {url} {description}",
+  "poll_seconds": 120,
+  "autopilot": false,
+  "autopilot_new_sessions": false
+}
+```
+
+| Key | What it does |
+| --- | --- |
+| `url` | the site; picks it when the Atlassian account reaches several, and is needed for the REST API |
+| `email` | the account, for the REST API |
+| `jql` | your own query instead of "your tickets that aren't done"; the filters narrow it |
+| `mcp` | another MCP server (see [Connecting](#connecting)) |
+| `folders` | where tickets belong: a project key, `component:Name` or `label:name`, mapped to a folder |
+| `agent` | the agent new sessions use (by default the kind already running in that folder, else Claude) |
+| `prompt` | what the agent is told; `{key}`, `{summary}`, `{description}` and `{url}` are filled in |
+| `poll_seconds` | seconds between checks (default 120, at least 30) |
+| `autopilot` | start the dashboard with autopilot on |
+| `autopilot_new_sessions` | let autopilot start a new agent in the ticket's folder when nobody there is free |
+
+### From the command line
+
+```sh
+agent-boards jira                     # tickets, folders and the suggested agent
+agent-boards jira --json              # the same, with each ticket's details, as JSON
+agent-boards jira --assignee anyone --project SHOP --status "to do"   # filtered
+agent-boards jira --assignee unassigned --status "In Review"         # a status by name
+agent-boards jira --assign SHOP-123   # hand it to the suggested agent (or --to PID, --new claude)
+agent-boards jira --autopilot         # keep watching and assigning, without the dashboard
+```
+
+`--assignee` takes `me` (the default), `unassigned`, `anyone`, or a name or account ID;
+`--status` takes `not done` (the default), `to do`, `in progress`, `done`, `any`, or a status
+name; `--project` takes a key, or `all`.
+
+## Notch (macOS)
+
+Agent Notch shows your agents in the MacBook notch, like the iPhone's Dynamic Island:
+
+- **at rest**, two small ears grow beside the camera: a dot per agent that is doing
+  something (breathing green while it thinks, a turning teal ring while it runs a tool,
+  blinking pink when it needs you, yellow when it waits for your next prompt, red after a
+  failure) and on the right the most urgent counts. When every agent is idle the notch
+  looks like a plain notch
+- **hover** over it to open the list of agents: what each is doing (the tool and its
+  argument, or `thinking...`), sub-agents at work and how long. Click one to jump to its
+  terminal pane (WezTerm or tmux), or `+` to start a new agent in a recent folder or one you
+  choose in Finder (see [Starting a new agent](#starting-a-new-agent))
+- **when an agent finishes its turn, needs input or fails**, a line drops out of the notch
+  with buttons to deal with it there; it stays while the pointer is on it:
+  - *needs you*: the choices of its permission prompt or question, read off its screen
+    (`1 Yes`, `2 Yes, and don't ask again…`, `3 No…`); clicking one picks it in the agent's
+    terminal (see [Answering a prompt](#answering-a-prompt))
+  - *finished*: `Reply…` opens a text field in the notch; `enter` types the reply into the
+    agent's terminal as `agent-boards send` does, `esc` cancels
+  - *failed*: `Continue` types "continue"
+  - `Open`, or a click on the line, jumps to the agent's terminal
+
+```sh
+make install-notch     # installs agent-boards and ~/Applications/AgentNotch.app, then starts it
+make uninstall-notch   # quits and removes the app
+```
+
+To start it at login, add AgentNotch in System Settings → General → Login Items; to quit,
+right-click the notch. On a screen without a notch it sits as a pill at the top center. The
+app does everything through agent-boards: `agent-boards stream` in the background for the
+agents, so it sees exactly what the dashboard sees, and `focus`, `answer`, `send` and `new`
+for its buttons. It uses well under 1% CPU.
+
+## Supported agents
+
+| Agent | Detected as | Session data read |
+| --- | --- | --- |
+| Claude Code | `claude` | `~/.claude/sessions/<pid>.json` (live status) and `~/.claude/projects/*/<session>.jsonl` |
+| Codex CLI | `codex` | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, `~/.codex/session_index.jsonl` |
+| Kiro CLI | `kiro-cli`, `kiro-cli-chat` | `~/.kiro/sessions/*/sess_*/` (v3), legacy `kiro-cli/data.sqlite3` |
+| Gemini CLI | `gemini` (also under node) | `~/.gemini/tmp/<project>/chats/session-*.jsonl` / `.json` |
+| Antigravity CLI | `agy` | `~/.gemini/antigravity-cli/history.jsonl`, `conversations/<id>.db` |
+| OpenCode, Copilot CLI, Cursor Agent, Aider, Amp, Qwen Code, Crush, Droid | their CLI names | process only (CPU, memory, uptime) |
+
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured.
+
+## Status
+
+| Status | Meaning |
+| --- | --- |
+| `input` | Blocked on you: permission prompt, question or dialog |
+| `waiting` | Finished its turn less than `--idle-after` ago |
+| `failed` | The last turn ended with an error |
+| `working` | Generating or running a tool; ACTIVITY shows the tool or the command being run |
+| `idle` | Finished a while ago |
+| `running` | Process alive, no session data (process-only agents) |
+
+How each agent's status is derived:
+
+- **Claude Code** writes its live UI state (`busy`, `idle`, `waiting` + `waitingFor`) to
+  `~/.claude/sessions/<pid>.json`; the transcript adds the title, current tool, model and
+  context size.
+- **Kiro CLI** records turns and approval prompts (`pending_interaction`) in `messages.jsonl`,
+  and the owning PID in the session's `.lock` file.
+- **Codex** marks turns with `task_started` / `task_complete`. Approval prompts are not written
+  to the rollout, so a tool call that has been pending for more than 8 seconds with no child
+  process and no CPU use is shown as `input` with `approval?`.
+- **Gemini CLI** records tool calls only after they finish, so an approval prompt looks like
+  `waiting`.
+- **Antigravity** stores each step's type and status in SQLite; a step in `WAITING` state means
+  it needs your approval.
+
+When an agent doesn't record its PID (Codex, Gemini, Antigravity), sessions are matched to
+processes by working directory and start time.
+
+## Sub-agents
+
+Helper agents a session spawns show up on its card: each running sub-agent circles the
+mascot as a small moon, the activity line reads `↳ Explore: Grep foo` (or
+`↳ 3 sub-agents · …`), and the details pane lists every sub-agent with its task and what it
+is doing. A sub-agent that finished stays listed for 30 seconds. When the main turn has ended
+but background sub-agents are still running, the card stays `waiting` and shows them on the
+activity line.
+
+| Agent | Where sub-agents are read from |
+| --- | --- |
+| Claude Code | `<session>/subagents/agent-*.jsonl` + `.meta.json` (Agent tool, forked skills; `finished` flag) |
+| Kiro CLI | `sub_agent_start` / `sub_agent_complete` in `messages.jsonl`, activity from `sub-executions/<id>.jsonl` |
+| Codex | rollouts whose `session_meta` has `parent_thread_id` / `source.subagent` (spawned agents, auto-review) |
+| Gemini CLI | `chats/<session id>/*.jsonl` (chat files with `kind: "subagent"`) |
+| Antigravity | running `INVOKE_SUBAGENT` / `BROWSER_SUBAGENT` steps |
+
+A sub-agent's own session, such as a Codex auto-review thread or a Gemini sub-agent chat, is
+never taken for the main session of its parent's process.
+
+## What agent-boards reads and types
+
+Watching is read-only: agent-boards reads the process list and the agents' session files,
+and changes neither. The only file it writes is its record of the Jira tickets it handed out
+(`~/.config/agent-boards/assignments.json`). It types into an agent's terminal only when you
+ask it to (a prompt, an answer to a prompt, a ticket you hand over, a button in the notch) or
+when Jira autopilot is on.
+
+Commands, prompts and replies shown on screen have credential-looking values masked
+(`TOKEN=***`, `--api-key ***`, `Bearer ***`, `https://user:***@host`, `?access_token=***`).
+`list --json` prints prompts and replies unmasked.
+
+Jira is only read, never changed. agent-boards keeps no Jira token of its own: the MCP login
+stays with mcp-remote, and the REST API token comes from the environment or the Keychain and
+goes to `curl` on its standard input, so it doesn't show in the process list.
+
+## License
+
+MIT: see [LICENSE](LICENSE).
