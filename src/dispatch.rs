@@ -7,16 +7,16 @@
 //! free (finished its turn or idle), one ticket per agent at a time, and never interrupts work.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::jira::{self, Assignee, Config, Filters, Person, Ticket};
-use crate::launch::{self, Folder};
+use crate::launch::{self, Folder, Handed};
 use crate::mcp;
 use crate::model::{Agent, AgentKind, Status};
 use crate::send;
@@ -24,8 +24,6 @@ use crate::util;
 
 /// Most tickets autopilot hands out per check.
 const AUTOPILOT_BATCH: usize = 2;
-/// How long a new session gets to come up before its ticket is given up on.
-const START_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Who could take a ticket.
 #[derive(Debug, Clone, PartialEq)]
@@ -267,17 +265,6 @@ pub fn prompt(t: &Ticket, c: &Config) -> String {
         )
 }
 
-/// A new session that should get its ticket once it is up.
-struct Starting {
-    key: String,
-    kind: AgentKind,
-    dir: PathBuf,
-    prompt: String,
-    known: HashSet<u32>,
-    since: Instant,
-    auto: bool,
-}
-
 /// What happened, for the dashboard to show.
 pub struct Note {
     pub text: String,
@@ -300,7 +287,9 @@ pub struct Dispatcher {
     /// The last check ended in a sign-in that didn't finish: wait for `refresh`, since
     /// checking again would open another sign-in page.
     paused: bool,
-    starting: Vec<Starting>,
+    /// New sessions that get their ticket once they are up: the key, and whether autopilot
+    /// gave it.
+    starting: launch::Handoffs<(String, bool)>,
     /// Session statuses last seen for agents with an open assignment.
     seen: HashMap<u32, Status>,
     /// Jira is only checked once the tickets view was opened, or autopilot is on.
@@ -370,7 +359,7 @@ impl Dispatcher {
             pending: None,
             next: None,
             paused: false,
-            starting: Vec::new(),
+            starting: launch::Handoffs::default(),
             seen: HashMap::new(),
         }
     }
@@ -508,57 +497,47 @@ impl Dispatcher {
                 }
             }
         }
-        let mut still = Vec::new();
-        for s in std::mem::take(&mut self.starting) {
-            // A new session may have no session data yet ("running"); give it a few seconds
-            // to draw its prompt.
-            let up = agents.iter().find(|a| {
-                a.kind == s.kind
-                    && !s.known.contains(&a.pid)
-                    && a.cwd.as_deref().map(Path::new) == Some(s.dir.as_path())
-                    && (free(a) || a.status == Status::Running)
-                    && (Utc::now() - a.started_at).num_seconds() >= 6
-            });
-            match up {
-                Some(a) => match deliver(a.pid, &s.prompt) {
-                    Ok(place) => {
-                        self.ledger.assignments.push(Assignment {
-                            key: s.key.clone(),
-                            pid: Some(a.pid),
-                            kind: s.kind,
-                            dir: Some(s.dir.clone()),
-                            at: Utc::now(),
-                            auto: s.auto,
-                            finished: false,
-                        });
-                        changed = true;
-                        notes.push(Note {
-                            text: format!(
-                                "{} → new {} in {} ({place})",
-                                s.key,
-                                s.kind.label(),
-                                util::file_name(&s.dir)
-                            ),
-                            error: false,
-                        });
-                    }
-                    Err(e) => notes.push(Note {
-                        text: format!("{}: {e}", s.key),
-                        error: true,
-                    }),
-                },
-                None if s.since.elapsed() > START_TIMEOUT => notes.push(Note {
+        for done in self.starting.poll(agents) {
+            match done {
+                Handed::Sent {
+                    handoff: h,
+                    pid,
+                    place,
+                } => {
+                    let (key, auto) = h.tag;
+                    notes.push(Note {
+                        text: format!(
+                            "{key} → new {} in {} ({place})",
+                            h.kind.label(),
+                            util::file_name(&h.dir)
+                        ),
+                        error: false,
+                    });
+                    self.ledger.assignments.push(Assignment {
+                        key,
+                        pid: Some(pid),
+                        kind: h.kind,
+                        dir: Some(h.dir),
+                        at: Utc::now(),
+                        auto,
+                        finished: false,
+                    });
+                    changed = true;
+                }
+                Handed::Failed { handoff: h, error } => notes.push(Note {
+                    text: format!("{}: {error}", h.tag.0),
+                    error: true,
+                }),
+                Handed::Lost { handoff: h } => notes.push(Note {
                     text: format!(
                         "{}: the new {} session didn't come up",
-                        s.key,
-                        s.kind.label()
+                        h.tag.0,
+                        h.kind.label()
                     ),
                     error: true,
                 }),
-                None => still.push(s),
             }
         }
-        self.starting = still;
         if changed {
             self.ledger.save();
         }
@@ -620,28 +599,19 @@ impl Dispatcher {
                 }
             }
             Candidate::New { kind, dir } => {
-                let command = launch::default_command(*kind, agents);
-                match launch::spawn(dir, &command) {
-                    Ok(l) => {
-                        self.starting.push(Starting {
-                            key: key.to_owned(),
-                            kind: *kind,
-                            dir: dir.clone(),
-                            prompt: text,
-                            known: agents.iter().map(|a| a.pid).collect(),
-                            since: Instant::now(),
-                            auto,
-                        });
-                        Note {
-                            text: format!(
-                                "{tag}{key}: starting {} in {} ({}); the ticket follows once it's up",
-                                kind.label(),
-                                util::file_name(dir),
-                                l.place
-                            ),
-                            error: false,
-                        }
-                    }
+                match self
+                    .starting
+                    .start(*kind, dir, text, (key.to_owned(), auto), agents)
+                {
+                    Ok(l) => Note {
+                        text: format!(
+                            "{tag}{key}: starting {} in {} ({}); the ticket follows once it's up",
+                            kind.label(),
+                            util::file_name(dir),
+                            l.place
+                        ),
+                        error: false,
+                    },
                     Err(e) => Note {
                         text: format!("{tag}{key}: {e}"),
                         error: true,
@@ -667,7 +637,7 @@ impl Dispatcher {
             if !p.ticket.to_do()
                 || p.working.is_some()
                 || self.ledger.of(key).is_some()
-                || self.starting.iter().any(|s| &s.key == key)
+                || self.starting.iter().any(|s| &s.tag.0 == key)
             {
                 continue;
             }

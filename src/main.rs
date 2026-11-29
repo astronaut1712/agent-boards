@@ -9,6 +9,8 @@ mod graph;
 mod jira;
 mod jsonl;
 mod launch;
+mod master;
+mod masterview;
 mod mcp;
 mod model;
 mod newagent;
@@ -155,6 +157,25 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Ask the master about the running agents, or give it work to hand to the right agent
+    Ask {
+        /// What to ask, or what should be done, in your own words
+        #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
+        request: Vec<String>,
+        /// Send what the master proposes without asking first
+        #[arg(long)]
+        yes: bool,
+        /// Print the master's answer and proposals as JSON, and send nothing
+        #[arg(long, conflicts_with = "yes")]
+        json: bool,
+        /// Which agent CLI answers: claude or codex (default: master.json, else Claude Code
+        /// if installed, else Codex)
+        #[arg(long, value_name = "AGENT")]
+        master: Option<String>,
+        /// The model it answers with
+        #[arg(long)]
+        model: Option<String>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -209,6 +230,13 @@ fn main() -> Result<()> {
             json,
             force,
         }) => answer_prompt(opts, pid, choice, json, force),
+        Some(Command::Ask {
+            request,
+            yes,
+            json,
+            master,
+            model,
+        }) => ask_master(opts, &request.join(" "), yes, json, (master, model)),
         // The dashboard needs a terminal; fall back to a table when piped.
         _ if !interactive => list(opts, false, cli.sort),
         _ => tui::run(opts, Duration::from_millis(cli.interval.max(200)), cli.sort),
@@ -372,6 +400,92 @@ fn answer_prompt(
     };
     let picked = answer::pick(&pane, &key)?;
     println!("answered {who}: {}", picked.label);
+    Ok(())
+}
+
+/// Asks the master; shows its answer and proposals, and sends those once you say so.
+fn ask_master(
+    opts: Options,
+    request: &str,
+    yes: bool,
+    json: bool,
+    (agent, model): (Option<String>, Option<String>),
+) -> Result<()> {
+    use std::io::Write;
+    let mut collector = Collector::new(opts);
+    collector.prime();
+    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_millis(250)));
+    let agents = collector.collect().agents;
+    let mut settings = master::Settings::load()?;
+    if agent.is_some() {
+        settings.agent = agent;
+    }
+    if model.is_some() {
+        settings.model = model;
+    }
+    let master = master::Master::pick(&settings)?;
+    if std::io::stderr().is_terminal() {
+        eprintln!("asking the master ({})…", master.describe());
+    }
+    let plan = master.ask(request, &agents, &launch::folders(&agents))?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&plan)?);
+        return Ok(());
+    }
+    println!("{}", plan.answer);
+    if plan.steps.is_empty() {
+        return Ok(());
+    }
+    println!();
+    for (i, step) in plan.steps.iter().enumerate() {
+        println!("{}. → {}", i + 1, step.to.describe());
+        for line in util::wrap(&step.prompt, 88) {
+            println!("     {line}");
+        }
+        if let Some(why) = &step.blocked {
+            println!("     ✕ can't send now: {why}");
+        }
+    }
+    let ready: Vec<&master::Step> = plan.steps.iter().filter(|s| s.blocked.is_none()).collect();
+    if ready.is_empty() {
+        return Ok(());
+    }
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            println!("\nNothing sent: run with --yes to send.");
+            return Ok(());
+        }
+        let what = match ready.len() {
+            1 => "it".to_owned(),
+            n => format!("these {n}"),
+        };
+        print!("\nSend {what}? [y/N] ");
+        std::io::stdout().flush()?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        if !matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
+            return Ok(());
+        }
+    }
+    let mut handoffs = launch::Handoffs::default();
+    for step in ready {
+        match master::send(step, &agents, &mut handoffs) {
+            Ok(done) => println!("{done}"),
+            Err(e) => eprintln!("✕ {}: {e:#}", step.to.describe()),
+        }
+    }
+    // A new agent gets its prompt once it is up.
+    let until = std::time::Instant::now() + Duration::from_secs(100);
+    while handoffs.len() > 0 && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_secs(2));
+        let agents = collector.collect().agents;
+        for done in handoffs.poll(&agents) {
+            match master::report(&done) {
+                (text, false) => println!("{text}"),
+                (text, true) => eprintln!("✕ {text}"),
+            }
+        }
+    }
     Ok(())
 }
 

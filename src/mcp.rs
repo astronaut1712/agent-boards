@@ -149,10 +149,11 @@ pub struct Client {
 impl Client {
     /// Starts the server and goes through MCP's handshake.
     pub fn start(server: &Server) -> Result<Client> {
-        let program = resolve(&server.command).ok_or_else(|| match server.command.as_str() {
-            "npx" => anyhow!("`npx` not found: install Node.js 18 or later"),
-            other => anyhow!("`{other}` not found"),
-        })?;
+        let program =
+            util::which(&server.command).ok_or_else(|| match server.command.as_str() {
+                "npx" => anyhow!("`npx` not found: install Node.js 18 or later"),
+                other => anyhow!("`{other}` not found"),
+            })?;
         let mut child = Command::new(&program)
             .args(&server.args)
             .env_clear()
@@ -467,39 +468,4 @@ fn expand(value: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-/// The program to run: a path as given, else the first match on `PATH`, else in the usual
-/// places for Node.js and Python tools (a dashboard started outside a shell has a short `PATH`).
-fn resolve(command: &str) -> Option<PathBuf> {
-    let home = util::home();
-    if command.contains('/') {
-        let path = match command.strip_prefix("~/") {
-            Some(rest) => home.join(rest),
-            None => PathBuf::from(command),
-        };
-        return executable(&path).then_some(path);
-    }
-    let path: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    let usual = [
-        home.join(".local/share/mise/shims"),
-        home.join(".local/bin"),
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-        home.join(".volta/bin"),
-        home.join(".asdf/shims"),
-        home.join(".nix-profile/bin"),
-    ];
-    path.into_iter()
-        .chain(usual)
-        .map(|dir| dir.join(command))
-        .find(|p| executable(p))
-}
-
-fn executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }

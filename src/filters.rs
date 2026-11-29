@@ -8,12 +8,11 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
-use unicode_width::UnicodeWidthChar;
 
 use crate::board::put;
 use crate::dispatch::Dispatcher;
 use crate::jira::{Assignee, Filters, Statuses};
-use crate::theme;
+use crate::{theme, util};
 
 pub enum Outcome {
     Stay,
@@ -210,7 +209,7 @@ impl Editor {
         put(buf, x0, y, "JQL", 10, dim);
         let room = usize::from(right.saturating_sub(x0 + 11)).max(10);
         let jql = self.draft.jql(self.base.as_deref());
-        for (i, line) in wrap(&jql, room)
+        for (i, line) in util::wrap(&jql, room)
             .iter()
             .take(usize::from(inner.bottom().saturating_sub(y)))
             .enumerate()
@@ -244,28 +243,4 @@ fn cycle<T: PartialEq + Clone>(options: &[T], current: &mut T, delta: isize) {
     }
     let at = position(options, current).unwrap_or(0) as isize;
     *current = options[(at + delta).rem_euclid(options.len() as isize) as usize].clone();
-}
-
-/// Lines of at most `width` columns, broken at spaces where possible.
-fn wrap(s: &str, width: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    let mut used = 0;
-    for word in s.split(' ') {
-        let w: usize = word.chars().map(|c| c.width().unwrap_or(0)).sum();
-        if used > 0 && used + 1 + w > width {
-            lines.push(std::mem::take(&mut line));
-            used = 0;
-        }
-        if used > 0 {
-            line.push(' ');
-            used += 1;
-        }
-        line.push_str(word);
-        used += w;
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
 }

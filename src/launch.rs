@@ -5,19 +5,20 @@
 //! user's own `PATH` and shell setup, ends up in the shell history, and the tab stays open
 //! when the agent exits.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::SystemTime;
+use std::time::{Duration as StdDuration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::model::{Agent, AgentKind};
+use crate::model::{Agent, AgentKind, Status};
+use crate::send;
 use crate::util::{self, str_field};
 
 /// How far back past sessions count as recent.
@@ -304,6 +305,122 @@ fn antigravity(out: &mut Vec<(PathBuf, DateTime<Utc>, AgentKind)>, since: DateTi
 /// Where a new tab opened.
 pub struct Launched {
     pub place: String,
+}
+
+/// How long a new session gets to come up before its prompt is given up on.
+const START_TIMEOUT: StdDuration = StdDuration::from_secs(90);
+
+/// New sessions that get a prompt once they are up. Each carries a `T` of the caller's (a
+/// ticket key, say) to tell them apart.
+pub struct Handoffs<T> {
+    pending: Vec<Handoff<T>>,
+}
+
+pub struct Handoff<T> {
+    pub kind: AgentKind,
+    pub dir: PathBuf,
+    pub prompt: String,
+    pub tag: T,
+    /// Sessions already running when it started, so they aren't taken for it.
+    known: HashSet<u32>,
+    since: Instant,
+}
+
+/// What became of a hand-off.
+pub enum Handed<T> {
+    /// The prompt went to the new session.
+    Sent {
+        handoff: Handoff<T>,
+        pid: u32,
+        place: String,
+    },
+    Failed {
+        handoff: Handoff<T>,
+        error: String,
+    },
+    /// No session came up in time.
+    Lost {
+        handoff: Handoff<T>,
+    },
+}
+
+impl<T> Default for Handoffs<T> {
+    fn default() -> Self {
+        Handoffs {
+            pending: Vec::new(),
+        }
+    }
+}
+
+impl<T> Handoffs<T> {
+    /// Starts `kind` in a new tab in `dir`; `prompt` follows once the session is up.
+    pub fn start(
+        &mut self,
+        kind: AgentKind,
+        dir: &Path,
+        prompt: String,
+        tag: T,
+        running: &[Agent],
+    ) -> Result<Launched> {
+        // Sessions report their folder with symlinks resolved (`/tmp` is `/private/tmp`).
+        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let launched = spawn(&dir, &default_command(kind, running))?;
+        self.pending.push(Handoff {
+            kind,
+            dir,
+            prompt,
+            tag,
+            known: running.iter().map(|a| a.pid).collect(),
+            since: Instant::now(),
+        });
+        Ok(launched)
+    }
+
+    pub fn len(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Handoff<T>> {
+        self.pending.iter()
+    }
+
+    /// Types each prompt into its session once that is up; call it with every snapshot.
+    pub fn poll(&mut self, agents: &[Agent]) -> Vec<Handed<T>> {
+        let mut done = Vec::new();
+        for h in std::mem::take(&mut self.pending) {
+            // A new session may have no session data yet ("running"); give it a few seconds
+            // to draw its prompt.
+            let up = agents.iter().find(|a| {
+                a.kind == h.kind
+                    && !h.known.contains(&a.pid)
+                    && a.cwd.as_deref() == Some(h.dir.as_path())
+                    && matches!(a.status, Status::Waiting | Status::Idle | Status::Running)
+                    && (Utc::now() - a.started_at).num_seconds() >= 6
+            });
+            match up.map(|a| a.pid) {
+                Some(pid) => {
+                    let sent = send::locate(pid).and_then(|pane| {
+                        send::send(&pane, &h.prompt)?;
+                        Ok(pane.describe())
+                    });
+                    done.push(match sent {
+                        Ok(place) => Handed::Sent {
+                            handoff: h,
+                            pid,
+                            place,
+                        },
+                        Err(e) => Handed::Failed {
+                            handoff: h,
+                            error: e.to_string(),
+                        },
+                    });
+                }
+                None if h.since.elapsed() > START_TIMEOUT => done.push(Handed::Lost { handoff: h }),
+                None => self.pending.push(h),
+            }
+        }
+        done
+    }
 }
 
 /// Which terminal gets the new tab.

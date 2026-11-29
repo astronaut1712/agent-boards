@@ -120,6 +120,8 @@ const SIGNATURES: &[Signature] = &[
             "setup-token",
             "migrate-installer",
             "plugin",
+            // A headless run that keeps nothing, such as agent-boards' own master.
+            "--no-session-persistence",
         ],
     },
     Signature {
@@ -139,6 +141,8 @@ const SIGNATURES: &[Signature] = &[
             "proto",
             "responses-api-proxy",
             "stdio-to-uds",
+            // A run that keeps no rollout, such as agent-boards' own master.
+            "--ephemeral",
         ],
     },
     Signature {

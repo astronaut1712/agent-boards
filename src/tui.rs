@@ -36,6 +36,7 @@ use crate::tickets;
 use crate::usage::Usage;
 use crate::util;
 use crate::view::{self, Sort};
+use crate::{master, masterview};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPARK: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -242,6 +243,10 @@ struct App {
     tickets: tickets::View,
     /// The Jira view's filter dialog, while open.
     filtering: Option<filters::Editor>,
+    /// The master's popup, while open.
+    master: Option<masterview::Popup>,
+    /// New agents the master started, which get their prompt once they are up.
+    handoffs: launch::Handoffs<String>,
     /// Where `t` goes back to.
     before_tickets: Mode,
     toast: Option<Toast>,
@@ -277,6 +282,8 @@ impl App {
             dispatcher: dispatch::Dispatcher::new(),
             tickets: tickets::View::default(),
             filtering: None,
+            master: None,
+            handoffs: launch::Handoffs::default(),
             before_tickets: Mode::Board,
             toast: None,
         }
@@ -299,6 +306,7 @@ impl App {
                 }
             }
             self.dispatch_tick();
+            self.master_tick();
             terminal.draw(|f| self.draw(f))?;
 
             if !event::poll(FRAME)? {
@@ -307,7 +315,9 @@ impl App {
             let key = match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => key,
                 Event::Paste(text) => {
-                    if self.filtering.is_some() {
+                    if let Some(m) = &mut self.master {
+                        m.paste(&text);
+                    } else if self.filtering.is_some() {
                         // Nothing in the filter dialog takes pasted text.
                     } else if let Some(p) = &mut self.picker {
                         p.paste(&text);
@@ -317,7 +327,7 @@ impl App {
                     continue;
                 }
                 Event::Mouse(m) => {
-                    if self.filtering.is_some() {
+                    if self.filtering.is_some() || self.master.is_some() {
                         // The dialog is keyboard only; clicks don't reach what's behind it.
                     } else if self.picker.is_some() {
                         self.picker_mouse(m, wake);
@@ -335,6 +345,23 @@ impl App {
                 }
                 _ => continue,
             };
+            if let Some(popup) = &mut self.master {
+                let agents = self
+                    .snapshot
+                    .as_ref()
+                    .map(|s| s.agents.as_slice())
+                    .unwrap_or_default();
+                match popup.key(key, agents) {
+                    masterview::Outcome::Stay => {}
+                    masterview::Outcome::Close => self.master = None,
+                    masterview::Outcome::Send(steps) => {
+                        self.master = None;
+                        self.send_steps(&steps);
+                        let _ = wake.send(());
+                    }
+                }
+                continue;
+            }
             if let Some(editor) = &mut self.filtering {
                 match editor.key(key) {
                     filters::Outcome::Stay => {}
@@ -382,6 +409,7 @@ impl App {
                     return Ok(());
                 }
                 KeyCode::Char('p') => self.open_compose(),
+                KeyCode::Char('m') => self.open_master(),
                 KeyCode::Char('t') => {
                     self.before_tickets = self.mode;
                     self.mode = Mode::Tickets;
@@ -444,6 +472,46 @@ impl App {
             text: String::new(),
             cursor: 0,
         });
+    }
+
+    /// `m`: the master's popup.
+    fn open_master(&mut self) {
+        match master::Settings::load().and_then(|s| master::Master::pick(&s)) {
+            Ok(m) => self.master = Some(masterview::Popup::open(m)),
+            Err(e) => self.notify(format!("{e:#}"), true),
+        }
+    }
+
+    /// Takes the master's answer when it comes, and hands prompts to the new agents it
+    /// started once they are up.
+    fn master_tick(&mut self) {
+        if let Some(popup) = &mut self.master {
+            popup.tick();
+        }
+        if self.handoffs.len() > 0 {
+            let agents = self.agents().to_vec();
+            for done in self.handoffs.poll(&agents) {
+                let (text, error) = master::report(&done);
+                self.notify(text, error);
+            }
+        }
+    }
+
+    /// Sends what was chosen in the master's answer.
+    fn send_steps(&mut self, steps: &[master::Step]) {
+        let agents = self.agents().to_vec();
+        let mut said = Vec::new();
+        let mut failed = false;
+        for step in steps {
+            match master::send(step, &agents, &mut self.handoffs) {
+                Ok(done) => said.push(done),
+                Err(e) => {
+                    failed = true;
+                    said.push(format!("{}: {e:#}", step.to.describe()));
+                }
+            }
+        }
+        self.notify(said.join(" · "), failed);
     }
 
     fn compose_key(&mut self, key: KeyEvent, wake: &Sender<()>) {
@@ -1030,6 +1098,14 @@ impl App {
         }
         if let Some(c) = &self.compose {
             draw_compose(f, area, c, t);
+        }
+        if let Some(popup) = &self.master {
+            let agents = self
+                .snapshot
+                .as_ref()
+                .map(|s| s.agents.as_slice())
+                .unwrap_or_default();
+            popup.draw(f.buffer_mut(), area, agents, t);
         }
         if let Some(e) = &self.filtering {
             e.draw(f.buffer_mut(), area, t);
@@ -1633,6 +1709,8 @@ impl App {
             text("select"),
             key("p"),
             text("prompt"),
+            key("m"),
+            text("master"),
             key("z"),
             text("zoom"),
             key("n"),

@@ -10,6 +10,41 @@ pub fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// The program to run: a path as given, else the first match on `PATH`, else in the usual
+/// places for Node.js and Python tools (a dashboard started outside a shell has a short `PATH`).
+pub fn which(command: &str) -> Option<PathBuf> {
+    let home = home();
+    if command.contains('/') {
+        let path = match command.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None => PathBuf::from(command),
+        };
+        return executable(&path).then_some(path);
+    }
+    let path: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let usual = [
+        home.join(".local/share/mise/shims"),
+        home.join(".local/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        home.join(".volta/bin"),
+        home.join(".asdf/shims"),
+        home.join(".nix-profile/bin"),
+    ];
+    path.into_iter()
+        .chain(usual)
+        .map(|dir| dir.join(command))
+        .find(|p| executable(p))
+}
+
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
 /// `$VAR` if set and non-empty, otherwise `~/<default>`.
 pub fn env_dir(var: &str, default: &str) -> PathBuf {
     match std::env::var_os(var) {
@@ -102,11 +137,55 @@ pub fn truncate(s: &str, max: usize) -> String {
 }
 
 /// Collapses all whitespace to single spaces, masks credentials, and truncates to `max` columns.
+/// Collapses whitespace and truncates to `max` columns, with credentials masked.
 pub fn one_line(s: &str, max: usize) -> String {
     // Only look at a prefix: prompts and tool outputs can be huge.
     let prefix: String = s.chars().take(max.saturating_mul(4) + 64).collect();
     let collapsed = prefix.split_whitespace().collect::<Vec<_>>().join(" ");
     truncate(&redact(&collapsed), max)
+}
+
+/// Lines of at most `width` columns, broken at spaces (a longer word is cut); the line
+/// breaks in `s` stay.
+pub fn wrap(s: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    for paragraph in s.split('\n') {
+        let mut line = String::new();
+        let mut used = 0;
+        let pieces = paragraph.split_whitespace().flat_map(|word| {
+            // A word wider than a line goes in line-sized pieces.
+            let mut pieces = vec![String::new()];
+            let mut w = 0;
+            for c in word.chars() {
+                let cw = c.width().unwrap_or(0);
+                if w + cw > width && w > 0 {
+                    pieces.push(String::new());
+                    w = 0;
+                }
+                if let Some(p) = pieces.last_mut() {
+                    p.push(c);
+                }
+                w += cw;
+            }
+            pieces
+        });
+        for piece in pieces {
+            let w = piece.width();
+            if used > 0 && used + 1 + w > width {
+                lines.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            if used > 0 {
+                line.push(' ');
+                used += 1;
+            }
+            line.push_str(&piece);
+            used += w;
+        }
+        lines.push(line);
+    }
+    lines
 }
 
 pub fn fmt_duration(d: Duration) -> String {

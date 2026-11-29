@@ -13,6 +13,8 @@ agent CLIs as processes. Besides watching, it can:
 - chart each provider's token use over the last 24 hours, 7 days and 30 days
 - type a prompt into an agent that waits, answer its permission prompt, zoom into its
   terminal tab, or start a new agent in a new tab
+- ask a master about all the agents at once, in your own words, and have it hand work to
+  the agent that should do it
 - list your Jira tickets with the folder and agent that fit each, and hand them out by hand
   or with autopilot
 - put the agents in the MacBook notch, with buttons on its notifications (macOS)
@@ -124,6 +126,7 @@ agent-boards stream             # one JSON line per refresh, for other programs 
 agent-boards focus <pid>        # bring the agent's WezTerm or tmux pane to the front
 agent-boards send <pid> "text"  # type a prompt into a waiting agent (see Sending a prompt)
 agent-boards answer <pid>       # the choices of the prompt the agent shows; `answer <pid> 2` picks one
+agent-boards ask "which agents are free?"   # ask the master (see Asking the master)
 agent-boards new codex ~/code/app   # start an agent in a new terminal tab
 agent-boards jira               # Jira tickets and which agent could take each (see Jira)
 agent-boards -a claude,codex    # only some agents
@@ -133,10 +136,10 @@ agent-boards -i 1000            # refresh every second (default: 1500 ms)
 ```
 
 Dashboard keys: arrows or `h/j/k/l` move between agents, `p` types a prompt for the selected
-agent, `z` (or space) zooms into the agent's tab, `n` starts a new agent, `t` opens Jira, `v`
-(or `tab`) cycles board → graph → table, `enter` toggles the details pane, `s` cycles the
-sort, `f` cycles the agent filter, `r` refreshes now, `q` quits. The Jira view has keys of its
-own, listed in its footer (see [Jira](#jira-suggesting-and-assigning-tickets)).
+agent, `m` asks the master, `z` (or space) zooms into the agent's tab, `n` starts a new agent,
+`t` opens Jira, `v` (or `tab`) cycles board → graph → table, `enter` toggles the details pane,
+`s` cycles the sort, `f` cycles the agent filter, `r` refreshes now, `q` quits. The Jira view
+has keys of its own, listed in its footer (see [Jira](#jira-suggesting-and-assigning-tickets)).
 
 The mouse works too: click a card, a table row, or a session or provider in the graph to
 select it, and scroll to move the selection. While agent-boards has the mouse, hold `Shift`
@@ -325,6 +328,43 @@ agent-boards answer 25085 --json   # the question and choices, for other program
 ```
 
 It refuses agents that aren't waiting on a prompt (`--force` overrides this).
+
+## Asking the master
+
+`m` in the dashboard, or `agent-boards ask`, asks one question about all the agents, or
+gives work to whichever agent should do it, in your own words:
+
+```sh
+agent-boards ask "which agents are free, and what is each doing?"
+agent-boards ask "chạy lại test ở web-app và sửa các test fail"
+agent-boards ask --json "…"     # the answer and proposals as JSON; nothing is sent
+```
+
+The request goes to an agent CLI run headless as the master: Claude Code (`claude -p`, with
+no tools, no MCP servers and nothing saved), or Codex (`codex exec --ephemeral`, read-only)
+when Claude Code isn't installed. With the request goes what agent-boards knows of every
+running session (folder, status, what it is doing, its title, its last prompt and reply, cut
+short and with credential-looking values masked) and the folders agents worked in. The
+master answers, and for work it proposes a prompt for the agent in the folder the work is
+about, or a new agent there when none is running. It takes a few seconds.
+
+Nothing is sent until you say so. In the dashboard, `m` opens a popup over the board: type the
+request and press `enter`; the answer and the proposed prompts show in the same popup, each
+with a checkbox (`space` leaves one out, `enter` sends them, `tab` asks something else, `esc`
+closes). `ask` asks before sending (`--yes` skips that). A prompt for an agent that is
+working or waiting on its own prompt isn't sent. A new agent opens in a new tab and gets its
+prompt once it is up.
+
+The settings live in `~/.config/agent-boards/master.json`, both optional:
+
+```json
+{ "agent": "claude", "model": "sonnet" }
+```
+
+`agent` is `claude` or `codex`, and `model` is passed to it (a faster model answers sooner);
+`ask --master codex --model …` overrides them. The master's provider (Anthropic for Claude
+Code, OpenAI for Codex) gets what is described above about all your agents, whichever
+provider they use themselves.
 
 ## Jira: suggesting and assigning tickets
 
@@ -566,12 +606,14 @@ never taken for the main session of its parent's process.
 Watching is read-only: agent-boards reads the process list and the agents' session files,
 and changes neither. The only file it writes is its record of the Jira tickets it handed out
 (`~/.config/agent-boards/assignments.json`). It types into an agent's terminal only when you
-ask it to (a prompt, an answer to a prompt, a ticket you hand over, a button in the notch) or
-when Jira autopilot is on.
+ask it to (a prompt, an answer to a prompt, a ticket you hand over, a prompt from the master
+you accept, a button in the notch) or when Jira autopilot is on.
 
 Commands, prompts and replies shown on screen have credential-looking values masked
 (`TOKEN=***`, `--api-key ***`, `Bearer ***`, `https://user:***@host`, `?access_token=***`).
-`list --json` prints prompts and replies unmasked.
+`list --json` prints prompts and replies unmasked. Nothing about your agents leaves the
+machine unless you ask the master, which sends its provider a short, masked summary of each
+(see [Asking the master](#asking-the-master)).
 
 Jira is only read, never changed. agent-boards keeps no Jira token of its own: the MCP login
 stays with mcp-remote, and the REST API token comes from the environment or the Keychain and
