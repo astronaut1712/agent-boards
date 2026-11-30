@@ -7,6 +7,7 @@ use serde::Serialize;
 use unicode_width::UnicodeWidthStr;
 
 use crate::collector::Snapshot;
+use crate::guard::{Check, Finding, Level};
 use crate::model::{Agent, AgentKind, Status};
 use crate::util;
 use crate::view::{self, Doing, Sort};
@@ -37,6 +38,22 @@ struct StreamAgent<'a> {
     since: Option<i64>,
     /// Sub-agents at work.
     subagents: usize,
+    /// What the guard flagged, newest first (the last few).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    guard: Vec<StreamFinding<'a>>,
+}
+
+#[derive(Serialize)]
+struct StreamFinding<'a> {
+    /// The same for the same occurrence, so a reader can tell new ones.
+    id: &'a str,
+    level: Level,
+    check: Check,
+    why: &'a str,
+    what: String,
+    /// When, in Unix seconds.
+    at: i64,
+    count: u32,
 }
 
 fn stream_agent(a: &Agent) -> StreamAgent<'_> {
@@ -72,6 +89,21 @@ fn stream_agent(a: &Agent) -> StreamAgent<'_> {
         what: what.filter(|w| !w.is_empty()),
         since: since.map(|t| t.timestamp()),
         subagents: s.map_or(0, |s| s.running_subagents().count()),
+        guard: a
+            .guard
+            .iter()
+            .rev()
+            .take(8)
+            .map(|f| StreamFinding {
+                id: &f.id,
+                level: f.level,
+                check: f.check,
+                why: &f.why,
+                what: util::truncate(&f.what, 160),
+                at: f.at.timestamp(),
+                count: f.count,
+            })
+            .collect(),
     }
 }
 
@@ -196,4 +228,133 @@ fn ansi(s: Status) -> &'static str {
         Status::Idle => "\x1b[90m",
         Status::Running => "\x1b[37m",
     }
+}
+
+/// `agent-boards guard`: what the guard flagged, newest first.
+pub fn print_guard(snapshot: &Snapshot) -> Result<()> {
+    let stdout = io::stdout();
+    let tty = stdout.is_terminal();
+    let color = tty && std::env::var_os("NO_COLOR").is_none();
+    let mut out = stdout.lock();
+    let mut found: Vec<(&Agent, &Finding)> = snapshot
+        .agents
+        .iter()
+        .flat_map(|a| a.guard.iter().map(move |f| (a, f)))
+        .collect();
+    found.sort_by_key(|(_, f)| std::cmp::Reverse(f.at));
+    if found.is_empty() {
+        writeln!(
+            out,
+            "Nothing flagged in what the running agents' logs and processes show."
+        )?;
+        return Ok(());
+    }
+    const HEADERS: [&str; 6] = ["LEVEL", "AGENT", "CHECK", "WHEN", "WHY", "WHAT"];
+    let now = snapshot.taken_at;
+    let rows: Vec<(Level, [String; 6])> = found
+        .iter()
+        .map(|(a, f)| {
+            let mut why = f.why.clone();
+            if f.count > 1 {
+                why.push_str(&format!(" ×{}", f.count));
+            }
+            if let Some(by) = &f.by {
+                why.push_str(&format!(" (↳ {by})"));
+            }
+            (
+                f.level,
+                [
+                    f.level.label().to_owned(),
+                    format!(
+                        "{} · {} · {}",
+                        a.kind.label(),
+                        util::truncate(&a.project, 24),
+                        a.pid
+                    ),
+                    f.check.label().to_owned(),
+                    format!("{} ago", util::fmt_duration(now - f.at)),
+                    util::truncate(&why, 52),
+                    f.what.clone(),
+                ],
+            )
+        })
+        .collect();
+    let mut widths: Vec<usize> = HEADERS.iter().map(|h| h.width()).collect();
+    for (_, row) in &rows {
+        for (w, cell) in widths.iter_mut().zip(row.iter()) {
+            *w = (*w).max(cell.width());
+        }
+    }
+    let used: usize = widths[..5].iter().map(|w| w + 2).sum();
+    let term_width = if tty {
+        ratatui::crossterm::terminal::size()
+            .map(|(w, _)| w as usize)
+            .unwrap_or(160)
+    } else {
+        usize::MAX
+    };
+    let what_width = term_width.saturating_sub(used).max(20);
+    let line = |cells: &[String], level: Option<Level>| -> String {
+        let mut s = String::new();
+        for (i, cell) in cells.iter().enumerate() {
+            if i == 5 {
+                s.push_str(&util::truncate(cell, what_width));
+                break;
+            }
+            let padded = format!(
+                "{cell}{}",
+                " ".repeat(widths[i].saturating_sub(cell.width()))
+            );
+            match (i, level) {
+                (0, Some(l)) if color => {
+                    let code = match l {
+                        Level::Alert => "\x1b[1;91m",
+                        Level::Warn => "\x1b[1;33m",
+                    };
+                    s.push_str(&format!("{code}{padded}\x1b[0m"));
+                }
+                _ => s.push_str(&padded),
+            }
+            s.push_str("  ");
+        }
+        s.trim_end().to_owned()
+    };
+    let header: Vec<String> = HEADERS.iter().map(|h| h.to_string()).collect();
+    let header = line(&header, None);
+    if color {
+        writeln!(out, "\x1b[1m{header}\x1b[0m")?;
+    } else {
+        writeln!(out, "{header}")?;
+    }
+    for (level, row) in &rows {
+        writeln!(out, "{}", line(row, Some(*level)))?;
+    }
+    Ok(())
+}
+
+/// `agent-boards guard --json`: each agent, its permission modes and what was flagged.
+pub fn print_guard_json(snapshot: &Snapshot) -> Result<()> {
+    #[derive(Serialize)]
+    struct Entry<'a> {
+        pid: u32,
+        kind: AgentKind,
+        project: &'a str,
+        modes: &'a [String],
+        findings: &'a [Finding],
+    }
+    let entries: Vec<Entry> = snapshot
+        .agents
+        .iter()
+        .map(|a| Entry {
+            pid: a.pid,
+            kind: a.kind,
+            project: &a.project,
+            modes: &a.modes,
+            findings: &a.guard,
+        })
+        .collect();
+    let mut out = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut out, &entries)?;
+    writeln!(out)?;
+    Ok(())
 }

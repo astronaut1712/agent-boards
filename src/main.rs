@@ -6,6 +6,8 @@ mod collector;
 mod dispatch;
 mod filters;
 mod graph;
+mod guard;
+mod guardview;
 mod jira;
 mod jsonl;
 mod launch;
@@ -176,6 +178,27 @@ enum Command {
         #[arg(long)]
         model: Option<String>,
     },
+    /// What the guard flagged: agents that skip approvals, write outside their folder, touch
+    /// secrets, run risky commands or MCP tools that change things (see README: Guard)
+    Guard {
+        #[command(subcommand)]
+        action: Option<GuardAction>,
+        /// Print JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum GuardAction {
+    /// Write the settings file (~/.config/agent-boards/guard.json), to edit
+    Init {
+        /// Replace the file if there is one
+        #[arg(long)]
+        force: bool,
+    },
+    /// Print the settings in effect: the built-in lists with yours added
+    Config,
 }
 
 fn main() -> Result<()> {
@@ -237,6 +260,7 @@ fn main() -> Result<()> {
             master,
             model,
         }) => ask_master(opts, &request.join(" "), yes, json, (master, model)),
+        Some(Command::Guard { action, json }) => guard_command(opts, action, json),
         // The dashboard needs a terminal; fall back to a table when piped.
         _ if !interactive => list(opts, false, cli.sort),
         _ => tui::run(opts, Duration::from_millis(cli.interval.max(200)), cli.sort),
@@ -280,6 +304,56 @@ fn focus(pid: u32) -> Result<()> {
     send::focus(&pane)?;
     println!("focused {}", pane.describe());
     Ok(())
+}
+
+/// `agent-boards guard`: what the guard flags in the running agents' recent logs and
+/// processes; `init` and `config` for its settings.
+fn guard_command(opts: Options, action: Option<GuardAction>, json: bool) -> Result<()> {
+    use guard::Config;
+    let path = Config::path();
+    let shown = util::short_path(&path);
+    match action {
+        Some(GuardAction::Init { force }) => {
+            if path.exists() && !force {
+                bail!("{shown} is there already; `--force` replaces it");
+            }
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let text = serde_json::to_string_pretty(&Config::default())?;
+            std::fs::write(&path, format!("{text}\n"))?;
+            println!(
+                "wrote {shown}. Each list adds to the built-in one (`agent-boards guard config` \
+                 shows them all), and an entry starting with `!` makes an exception."
+            );
+            return Ok(());
+        }
+        Some(GuardAction::Config) => {
+            let config = Config::load()?;
+            match &config {
+                Some(_) => eprintln!("# {shown}, with the built-in lists"),
+                None => eprintln!(
+                    "# the built-in settings; `agent-boards guard init` writes {shown} to edit"
+                ),
+            }
+            let effective = config.unwrap_or_default().effective();
+            println!("{}", serde_json::to_string_pretty(&effective)?);
+            return Ok(());
+        }
+        None => {}
+    }
+    let mut collector = Collector::new(opts);
+    collector.prime();
+    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_millis(250)));
+    let snapshot = collector.collect();
+    if let Some(e) = &snapshot.guard_error {
+        eprintln!("guard settings: {e} (the built-in settings are used)");
+    }
+    if json {
+        output::print_guard_json(&snapshot)
+    } else {
+        output::print_guard(&snapshot)
+    }
 }
 
 fn new_agent(

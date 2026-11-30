@@ -14,9 +14,11 @@ use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
 use serde_json::Value;
 
 use super::{Candidate, ProcCtx, assign_by_time, by_cwd};
+use crate::guard;
 use crate::jsonl::{Follower, first_line};
 use crate::model::{
-    SUBAGENT_LINGER_SECS, SUBAGENT_STALE_SECS, SessionInfo, SubAgent, Turn, sort_subagents,
+    SUBAGENT_LINGER_SECS, SUBAGENT_STALE_SECS, SessionInfo, SubAgent, ToolCall, Turn,
+    sort_subagents,
 };
 use crate::util::{self, content_text, describe_tool, later, parse_ts, str_field};
 
@@ -60,7 +62,17 @@ struct State {
     context_tokens: Option<u64>,
     context_window: Option<u64>,
     total_tokens: Option<u64>,
+    /// `read-only`, `workspace-write` or `danger-full-access`.
+    sandbox: Option<String>,
+    /// Tool calls logged since the guard last took them.
+    tools: Vec<ToolCall>,
+    /// The rollout has `item_completed` records for commands, file changes and MCP calls;
+    /// the raw function calls then only repeat them.
+    structured: bool,
 }
+
+/// Tool calls a rollout holds for the guard at most.
+const TOOLS: usize = 500;
 
 impl Codex {
     pub fn new() -> Self {
@@ -153,26 +165,34 @@ impl Codex {
         let mut live: HashSet<PathBuf> = paths.values().cloned().collect();
         let mut out = HashMap::new();
         for (pid, path) in &paths {
-            let Some(s) = self.rollouts.get(path).map(|r| &r.state) else {
+            let id = self.rollouts.get(path).and_then(|r| r.state.id.clone());
+            let title = id.as_ref().and_then(|id| self.names.get(id)).cloned();
+            let Some(s) = self.rollouts.get_mut(path).map(|r| &mut r.state) else {
                 continue;
             };
-            let title = s.id.as_ref().and_then(|id| self.names.get(id)).cloned();
             let mut info = s.info(path, title);
-            let candidates =
-                s.id.as_ref()
-                    .and_then(|id| subs_by_parent.get(id))
-                    .cloned()
-                    .unwrap_or_default();
+            info.tools = std::mem::take(&mut s.tools);
+            let candidates = id
+                .as_ref()
+                .and_then(|id| subs_by_parent.get(id))
+                .cloned()
+                .unwrap_or_default();
             for (f, modified, meta) in candidates {
-                let st = &self.refresh_rollout(&f).state;
+                let st = &mut self.refresh_rollout(&f).state;
                 let running = st.turn.in_flight();
+                let name = meta.sub_name.clone().unwrap_or_else(|| "sub-agent".into());
+                info.tools
+                    .extend(std::mem::take(&mut st.tools).into_iter().map(|mut c| {
+                        c.by = Some(name.clone());
+                        c
+                    }));
                 if !running && (now - modified).num_seconds() > SUBAGENT_LINGER_SECS {
                     continue;
                 }
                 live.insert(f.clone());
                 info.subagents.push(SubAgent {
                     id: meta.id.clone().unwrap_or_default(),
-                    name: meta.sub_name.clone().unwrap_or_else(|| "sub-agent".into()),
+                    name,
                     task: st.last_prompt.clone(),
                     running,
                     failed: matches!(st.turn, Turn::Failed(_)),
@@ -190,7 +210,7 @@ impl Codex {
         out
     }
 
-    fn refresh_rollout(&mut self, path: &Path) -> &Rollout {
+    fn refresh_rollout(&mut self, path: &Path) -> &mut Rollout {
         let rollout = self
             .rollouts
             .entry(path.to_path_buf())
@@ -313,6 +333,12 @@ impl State {
             total_tokens: self.total_tokens,
             // Approval prompts are not written to the rollout, so a stalled tool call may be one.
             infer_approval: self.approval_policy.as_deref() != Some("never"),
+            modes: self
+                .sandbox
+                .iter()
+                .chain(self.approval_policy.iter())
+                .cloned()
+                .collect(),
             ..Default::default()
         }
     }
@@ -336,6 +362,9 @@ impl State {
                 }
                 if let Some(a) = str_field(p, "approval_policy") {
                     self.approval_policy = Some(a.to_owned());
+                }
+                if let Some(s) = sandbox(p) {
+                    self.sandbox = Some(s);
                 }
             }
             Some("event_msg") => self.on_event(p, ts),
@@ -373,6 +402,21 @@ impl State {
                     .unwrap_or_else(|| "approval".into());
                 self.turn = Turn::Input(what);
                 self.turn_since = ts;
+                // What waits for approval hasn't run yet: the guard sees it first.
+                if let Some(c) = p.get("command") {
+                    let id = str_field(p, "call_id").unwrap_or_default();
+                    let mut call = guard::call(id, ts, "exec_command", None);
+                    call.command = match c {
+                        Value::String(s) => Some(s.clone()),
+                        Value::Array(items) => {
+                            let argv: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+                            guard::argv_text(&argv)
+                        }
+                        _ => None,
+                    };
+                    call.cwd = str_field(p, "cwd").map(PathBuf::from);
+                    self.keep(call);
+                }
             }
             Some("request_user_input" | "elicitation_request") => {
                 self.turn = Turn::Input("question".into());
@@ -408,6 +452,9 @@ impl State {
                 if let Some(a) = str_field(s, "approval_policy") {
                     self.approval_policy = Some(a.to_owned());
                 }
+                if let Some(sb) = sandbox(s) {
+                    self.sandbox = Some(sb);
+                }
             }
             Some("item_completed") => {
                 let item = &p["item"];
@@ -415,6 +462,10 @@ impl State {
                 match str_field(item, "type") {
                     Some("UserMessage") => self.last_prompt = text.or(self.last_prompt.take()),
                     Some("AgentMessage") => self.last_reply = text.or(self.last_reply.take()),
+                    Some(kind @ ("CommandExecution" | "FileChange" | "McpToolCall")) => {
+                        self.structured = true;
+                        self.on_completed(kind, item, ts);
+                    }
                     _ => {}
                 }
             }
@@ -431,6 +482,11 @@ impl State {
                     .or_else(|| p.get("input"))
                     .or_else(|| p.get("action"));
                 let id = str_field(p, "call_id").unwrap_or_default().to_owned();
+                // Code mode's `exec` runs JavaScript that calls the tools; what they do comes
+                // as `item_completed` records.
+                if !self.structured && name != "exec" {
+                    self.keep(guard::call(&id, ts, name, args));
+                }
                 self.pending.push((id, describe_tool(name, args)));
                 if !matches!(self.turn, Turn::Input(_)) {
                     self.in_flight(ts);
@@ -461,4 +517,65 @@ impl State {
         self.turn_since = ts;
         self.pending.clear();
     }
+
+    fn keep(&mut self, call: ToolCall) {
+        self.tools.push(call);
+        if self.tools.len() > TOOLS {
+            self.tools.drain(..self.tools.len() - TOOLS);
+        }
+    }
+
+    /// A command that ran, files a patch changed, or an MCP tool that was called.
+    fn on_completed(&mut self, kind: &str, item: &Value, ts: Option<DateTime<Utc>>) {
+        let id = str_field(item, "id").unwrap_or_default();
+        let call = match kind {
+            "CommandExecution" => {
+                let mut call = guard::call(id, ts, "exec_command", None);
+                call.command = match &item["command"] {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Array(items) => {
+                        let argv: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+                        guard::argv_text(&argv)
+                    }
+                    _ => None,
+                };
+                call.cwd = str_field(item, "cwd")
+                    .map(|c| PathBuf::from(c.strip_prefix("file://").unwrap_or(c)));
+                call
+            }
+            "FileChange" => {
+                let mut call = guard::call(id, ts, "apply_patch", None);
+                // The paths are the keys of `changes`, an object or its JSON text.
+                let parsed;
+                let changes = match &item["changes"] {
+                    Value::String(s) => {
+                        parsed = serde_json::from_str::<Value>(s).unwrap_or(Value::Null);
+                        &parsed
+                    }
+                    v => v,
+                };
+                if let Value::Object(m) = changes {
+                    call.paths = m.keys().cloned().collect();
+                }
+                call
+            }
+            _ => {
+                let server = str_field(item, "server").unwrap_or("mcp");
+                let tool = str_field(item, "tool").unwrap_or("tool");
+                let mut call = guard::call(id, ts, &format!("mcp__{server}__{tool}"), None);
+                call.read_only = item.get("readOnlyHint").and_then(Value::as_bool) == Some(true);
+                call
+            }
+        };
+        self.keep(call);
+    }
+}
+
+/// The sandbox in a turn context: `{"type": "danger-full-access"}`, or the name alone.
+fn sandbox(p: &Value) -> Option<String> {
+    let s = p.get("sandbox_policy")?;
+    str_field(s, "type")
+        .or_else(|| str_field(s, "mode"))
+        .or_else(|| s.as_str())
+        .map(str::to_owned)
 }

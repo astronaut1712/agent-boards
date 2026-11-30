@@ -426,3 +426,79 @@ pub fn describe_tool(name: &str, input: Option<&Value>) -> String {
         None => name.to_string(),
     }
 }
+
+/// The web links in a text, as byte ranges: `http://` or `https://` up to a space, without
+/// the punctuation that usually follows a link (`.`, `,`, a `)` with no `(` in the link…).
+pub fn find_urls(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = text[from..].find("http") {
+        let start = from + i;
+        let rest = &text[start..];
+        let scheme = ["https://", "http://"]
+            .into_iter()
+            .find(|s| rest.starts_with(s));
+        let glued = text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric());
+        let Some(scheme) = scheme.filter(|_| !glued) else {
+            from = start + 4;
+            continue;
+        };
+        let len = rest
+            .find(|c: char| c.is_whitespace() || c.is_control() || "<>\"'`{}|\\^…".contains(c))
+            .unwrap_or(rest.len());
+        let mut url = &rest[..len];
+        loop {
+            let trimmed = url.trim_end_matches(['.', ',', ';', ':', '!', '?', '*']);
+            let trimmed = match trimmed.chars().last() {
+                Some(c @ (')' | ']')) => {
+                    let open = if c == ')' { '(' } else { '[' };
+                    let opened = trimmed.matches(open).count();
+                    let closed = trimmed.matches(c).count();
+                    if closed > opened {
+                        &trimmed[..trimmed.len() - 1]
+                    } else {
+                        trimmed
+                    }
+                }
+                _ => trimmed,
+            };
+            if trimmed.len() == url.len() {
+                break;
+            }
+            url = trimmed;
+        }
+        if url.len() > scheme.len() {
+            out.push(start..start + url.len());
+        }
+        from = start + len.max(4);
+    }
+    out
+}
+
+/// Opens a web link in the default browser.
+pub fn open_url(url: &str) -> anyhow::Result<()> {
+    use anyhow::Context;
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        anyhow::bail!("only web links open: {}", one_line(url, 80));
+    }
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let mut child = std::process::Command::new(program)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .with_context(|| format!("running {program}"))?;
+    // Don't leave it a zombie, and don't wait for it here.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}

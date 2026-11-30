@@ -25,6 +25,7 @@ use crate::collector::{Collector, Options, Snapshot};
 use crate::dispatch;
 use crate::filters;
 use crate::graph::{self, Pick};
+use crate::guard::Level;
 use crate::launch;
 use crate::model::{Agent, AgentKind, Status};
 use crate::newagent;
@@ -36,7 +37,7 @@ use crate::tickets;
 use crate::usage::Usage;
 use crate::util;
 use crate::view::{self, Sort};
-use crate::{master, masterview};
+use crate::{guardview, master, masterview};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPARK: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -147,8 +148,16 @@ impl Compose {
 /// A one-line message in the footer, for a few seconds.
 struct Toast {
     text: String,
-    error: bool,
+    tone: Tone,
     at: Instant,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Tone {
+    Ok,
+    Error,
+    /// Something the guard flagged.
+    Guard(Level),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,6 +236,8 @@ struct App {
     graph_order: Vec<Pick>,
     /// Where each agent (or graph provider) was drawn in the last frame, for mouse clicks.
     targets: Vec<(Rect, Pick)>,
+    /// Web links drawn in the last frame (details pane, zoomed tab), opened by a click.
+    links: Vec<(Rect, String)>,
     /// A provider selected in the graph; its usage replaces the session details.
     selected_hub: Option<AgentKind>,
     hub_opened: Instant,
@@ -245,6 +256,8 @@ struct App {
     filtering: Option<filters::Editor>,
     /// The master's popup, while open.
     master: Option<masterview::Popup>,
+    /// The guard's list of findings, while open.
+    guard: Option<guardview::Popup>,
     /// New agents the master started, which get their prompt once they are up.
     handoffs: launch::Handoffs<String>,
     /// Where `t` goes back to.
@@ -272,6 +285,7 @@ impl App {
             scroll: 0,
             graph_order: Vec::new(),
             targets: Vec::new(),
+            links: Vec::new(),
             selected_hub: None,
             hub_opened: Instant::now(),
             usage: Usage::default(),
@@ -283,6 +297,7 @@ impl App {
             tickets: tickets::View::default(),
             filtering: None,
             master: None,
+            guard: None,
             handoffs: launch::Handoffs::default(),
             before_tickets: Mode::Board,
             toast: None,
@@ -315,7 +330,9 @@ impl App {
             let key = match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => key,
                 Event::Paste(text) => {
-                    if let Some(m) = &mut self.master {
+                    if self.guard.is_some() {
+                        // The guard's list takes no text.
+                    } else if let Some(m) = &mut self.master {
                         m.paste(&text);
                     } else if self.filtering.is_some() {
                         // Nothing in the filter dialog takes pasted text.
@@ -327,15 +344,19 @@ impl App {
                     continue;
                 }
                 Event::Mouse(m) => {
-                    if self.filtering.is_some() || self.master.is_some() {
+                    if self.filtering.is_some() || self.master.is_some() || self.guard.is_some() {
                         // The dialog is keyboard only; clicks don't reach what's behind it.
                     } else if self.picker.is_some() {
                         self.picker_mouse(m, wake);
                     } else if self.preview.is_some() {
-                        // The wheel flips through agents; clicks stay inside the preview.
+                        // The wheel flips through agents; a click opens a link, and otherwise
+                        // stays inside the preview.
                         match m.kind {
                             MouseEventKind::ScrollDown => self.preview_step(1),
                             MouseEventKind::ScrollUp => self.preview_step(-1),
+                            MouseEventKind::Down(MouseButton::Left) => {
+                                self.click_link(&m);
+                            }
                             _ => {}
                         }
                     } else if self.compose.is_none() {
@@ -345,6 +366,22 @@ impl App {
                 }
                 _ => continue,
             };
+            if let Some(popup) = &mut self.guard {
+                let agents = self
+                    .snapshot
+                    .as_ref()
+                    .map(|s| s.agents.as_slice())
+                    .unwrap_or_default();
+                match popup.key(key, agents) {
+                    guardview::Outcome::Stay => {}
+                    guardview::Outcome::Close => self.guard = None,
+                    guardview::Outcome::Go(pid) => {
+                        self.guard = None;
+                        self.select_pid(pid);
+                    }
+                }
+                continue;
+            }
             if let Some(popup) = &mut self.master {
                 let agents = self
                     .snapshot
@@ -410,6 +447,7 @@ impl App {
                 }
                 KeyCode::Char('p') => self.open_compose(),
                 KeyCode::Char('m') => self.open_master(),
+                KeyCode::Char('!') => self.guard = Some(guardview::Popup::default()),
                 KeyCode::Char('t') => {
                     self.before_tickets = self.mode;
                     self.mode = Mode::Tickets;
@@ -553,9 +591,18 @@ impl App {
     }
 
     fn notify(&mut self, text: String, error: bool) {
+        let tone = if error { Tone::Error } else { Tone::Ok };
         self.toast = Some(Toast {
             text,
-            error,
+            tone,
+            at: Instant::now(),
+        });
+    }
+
+    fn guard_toast(&mut self, text: String, level: Level) {
+        self.toast = Some(Toast {
+            text,
+            tone: Tone::Guard(level),
             at: Instant::now(),
         });
     }
@@ -726,6 +773,15 @@ impl App {
         let intro = self.snapshot.is_none();
         let mut seen = HashSet::new();
         let mut feed: Vec<(&Agent, (String, Rgb, String))> = Vec::new();
+        // Findings the guard didn't have a snapshot ago: (level, when, what to say).
+        let mut flagged: Vec<(Level, chrono::DateTime<Utc>, String)> = Vec::new();
+        let say = |a: &Agent, f: &crate::guard::Finding| {
+            (
+                f.level,
+                f.at,
+                format!("{} · {}: {} · {}", a.kind.label(), a.project, f.why, f.what),
+            )
+        };
         for a in &snap.agents {
             seen.insert(a.pid);
             let sample = Sample::of(a, now);
@@ -744,12 +800,16 @@ impl App {
                         t.history.pop_front();
                     }
                     feed.extend(overview::changes(&t.last, a).into_iter().map(|c| (a, c)));
+                    let known: HashSet<&str> = t.last.guard.iter().map(|f| f.id.as_str()).collect();
+                    let fresh = a.guard.iter().filter(|f| !known.contains(f.id.as_str()));
+                    flagged.extend(fresh.map(|f| say(a, f)));
                     t.last = a.clone();
                 }
                 None => {
                     if !intro {
                         let line = ("+".into(), theme::agent(a.kind), "started".into());
                         feed.push((a, line));
+                        flagged.extend(a.guard.iter().map(|f| say(a, f)));
                     }
                     self.tracked.insert(
                         a.pid,
@@ -844,8 +904,41 @@ impl App {
         while self.events.len() > EVENTS {
             self.events.pop_front();
         }
+        // What the guard has to say: a broken settings file once, the findings that are
+        // there when the dashboard starts, then each new one (the worst, if several came).
+        let error = snap.guard_error.clone();
+        let changed = error != self.snapshot.as_ref().and_then(|s| s.guard_error.clone());
+        let at_start: Vec<Level> = match intro {
+            true => snap
+                .agents
+                .iter()
+                .flat_map(|a| a.guard.iter().map(|f| f.level))
+                .collect(),
+            false => Vec::new(),
+        };
         self.snapshot = Some(snap);
         self.rebuild();
+        if let Some(worst) = at_start.iter().max() {
+            let n = at_start.len();
+            let things = if n == 1 { "thing" } else { "things" };
+            let text =
+                format!("the guard flagged {n} {things} in the agents' recent work · ! lists them");
+            self.guard_toast(text, *worst);
+        }
+        flagged.sort_by_key(|(level, at, _)| std::cmp::Reverse((*level, *at)));
+        if let Some((level, _, text)) = flagged.first() {
+            let more = match flagged.len() {
+                1 => String::new(),
+                n => format!(" · {} more, ! lists them", n - 1),
+            };
+            self.guard_toast(format!("{text}{more}"), *level);
+        }
+        if changed && let Some(e) = error {
+            self.notify(
+                format!("guard settings: {e} (using the built-in ones)"),
+                true,
+            );
+        }
     }
 
     fn agents(&self) -> &[Agent] {
@@ -867,17 +960,18 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// The details pane grows by one line per listed sub-agent.
+    /// The details pane grows by one line per listed sub-agent, and one for the guard.
     fn details_height(&self) -> u16 {
         if self.hub().is_some() {
             return DETAILS_HEIGHT;
         }
-        let subs = self
-            .selected()
+        let selected = self.selected();
+        let subs = selected
             .and_then(|a| a.session.as_ref())
             .map_or(0, |s| s.subagents.len());
         let lines = subs.min(DETAILS_SUBAGENTS) + usize::from(subs > DETAILS_SUBAGENTS);
-        DETAILS_HEIGHT + lines as u16
+        let guard = selected.is_some_and(|a| !a.guard.is_empty());
+        DETAILS_HEIGHT + lines as u16 + u16::from(guard)
     }
 
     /// Re-applies filter and sort, keeping the same agent selected.
@@ -937,8 +1031,8 @@ impl App {
         }
     }
 
-    /// A click selects the agent (or graph provider) under the pointer; the wheel moves the
-    /// selection like the arrow keys.
+    /// A click opens the web link under the pointer, or selects the agent (or graph provider)
+    /// there; the wheel moves the selection like the arrow keys.
     fn mouse(&mut self, m: MouseEvent) {
         let step = match self.mode {
             Mode::Board => self.board_cols as isize,
@@ -946,6 +1040,9 @@ impl App {
         };
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                if self.click_link(&m) {
+                    return;
+                }
                 let hit = self
                     .targets
                     .iter()
@@ -961,6 +1058,24 @@ impl App {
             MouseEventKind::ScrollUp => self.move_by(-step),
             _ => {}
         }
+    }
+
+    /// Opens the web link under the pointer in the browser, if there is one there.
+    fn click_link(&mut self, m: &MouseEvent) -> bool {
+        let at = (m.column, m.row).into();
+        let Some(url) = self
+            .links
+            .iter()
+            .find(|(r, _)| r.contains(at))
+            .map(|(_, url)| url.clone())
+        else {
+            return false;
+        };
+        match util::open_url(&url) {
+            Ok(()) => self.notify(format!("opened {}", util::one_line(&url, 120)), false),
+            Err(e) => self.notify(format!("{e:#}"), true),
+        }
+        true
     }
 
     fn move_by(&mut self, delta: isize) {
@@ -1003,6 +1118,7 @@ impl App {
         );
         self.departed.retain(|d| d.gone.elapsed() < EXIT_FADE);
         self.targets.clear();
+        self.links.clear();
 
         let min_body = match self.mode {
             Mode::Board => board::CARD_HEIGHT,
@@ -1077,7 +1193,10 @@ impl App {
         if details_height > 0 {
             match self.hub() {
                 Some(kind) => self.draw_usage(f, details, kind, t),
-                None => self.draw_details(f, details),
+                None => {
+                    let links = self.draw_details(f, details);
+                    self.links.extend(links);
+                }
             }
         }
         self.draw_footer(f, footer);
@@ -1094,7 +1213,8 @@ impl App {
                 .snapshot
                 .as_ref()
                 .and_then(|s| s.agents.iter().find(|a| a.pid == pid));
-            p.draw(f.buffer_mut(), zoom, agent, t);
+            // It covers the details pane: only its own links can be clicked.
+            self.links = p.draw(f.buffer_mut(), zoom, agent, t);
         }
         if let Some(c) = &self.compose {
             draw_compose(f, area, c, t);
@@ -1106,6 +1226,13 @@ impl App {
                 .map(|s| s.agents.as_slice())
                 .unwrap_or_default();
             popup.draw(f.buffer_mut(), area, agents, t);
+        }
+        if let Some(popup) = &self.guard {
+            let error = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.guard_error.as_deref());
+            popup.draw(f.buffer_mut(), area, self.agents(), error);
         }
         if let Some(e) = &self.filtering {
             e.draw(f.buffer_mut(), area, t);
@@ -1416,8 +1543,11 @@ impl App {
         }
     }
 
-    fn draw_details(&self, f: &mut Frame, area: Rect) {
-        let Some(a) = self.selected() else { return };
+    /// Draws the selected agent's details, and gives where the web links in them are.
+    fn draw_details(&self, f: &mut Frame, area: Rect) -> Vec<(Rect, String)> {
+        let Some(a) = self.selected() else {
+            return Vec::new();
+        };
         let now = Utc::now();
         let s = a.session.as_ref();
         let sc = theme::status(a.status);
@@ -1459,6 +1589,37 @@ impl App {
             ));
         }
         lines.push(Line::from(status));
+
+        // The guard: how many findings, and the latest.
+        if let (Some((worst, n)), Some(last)) = (guardview::summary(a), a.guard.last()) {
+            let c = guardview::color(worst);
+            let mut row = vec![
+                label("guard"),
+                Span::styled(
+                    format!(" ▲ {n} "),
+                    Style::new()
+                        .fg(theme::INK.c())
+                        .bg(c.c())
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("  {}", last.why),
+                    fg(guardview::color(last.level)).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!(" · {}", util::one_line(&last.what, 160)),
+                    fg(theme::TEXT),
+                ),
+                Span::styled(
+                    format!("  {} ago", util::fmt_duration(now - last.at)),
+                    fg(theme::DIM),
+                ),
+            ];
+            if n > 1 {
+                row.push(Span::styled("   ! lists them all", fg(theme::DIM)));
+            }
+            lines.push(Line::from(row));
+        }
 
         if let Some(s) = s {
             let mut session = vec![
@@ -1522,6 +1683,10 @@ impl App {
             }
             if let Some(c) = s.credits {
                 usage.push(Span::styled(format!("   {c:.2} credits"), fg(theme::DIM)));
+            }
+            if !a.modes.is_empty() {
+                usage.push(Span::styled("   mode ", fg(theme::DIM)));
+                usage.push(Span::styled(a.modes.join(" · "), fg(theme::MUTED)));
             }
             lines.push(Line::from(usage));
         } else {
@@ -1649,15 +1814,20 @@ impl App {
             .border_type(BorderType::Rounded)
             .title(title)
             .border_style(fg(theme::BORDER.mix(theme::agent(a.kind), 0.4)));
+        let links = line_links(&lines, block.inner(area), &known_urls(a));
         f.render_widget(Paragraph::new(lines).block(block), area);
+        for (rect, _) in &links {
+            preview::underline(f.buffer_mut(), *rect);
+        }
+        links
     }
 
     fn draw_footer(&self, f: &mut Frame, area: Rect) {
         if let Some(t) = self.toast.as_ref().filter(|t| t.at.elapsed() < TOAST) {
-            let (symbol, color) = if t.error {
-                ("✕", theme::status(Status::Failed))
-            } else {
-                ("✓", theme::status(Status::Working))
+            let (symbol, color) = match t.tone {
+                Tone::Error => ("✕", theme::status(Status::Failed)),
+                Tone::Ok => ("✓", theme::status(Status::Working)),
+                Tone::Guard(level) => ("▲", guardview::color(level)),
             };
             let line = Line::from(vec![
                 Span::styled(
@@ -1711,6 +1881,8 @@ impl App {
             text("prompt"),
             key("m"),
             text("master"),
+            key("!"),
+            text("guard"),
             key("z"),
             text("zoom"),
             key("n"),
@@ -1745,6 +1917,57 @@ impl App {
             );
         }
     }
+}
+
+/// Where the web links in some lines land on screen, drawn one line per row from the top of
+/// `inner`. A link cut short in the text (`…`, or masked) opens whole when one of the
+/// texts it came from (`known`) has it.
+fn line_links(lines: &[Line], inner: Rect, known: &[String]) -> Vec<(Rect, String)> {
+    let mut out = Vec::new();
+    for (row, line) in lines.iter().enumerate().take(usize::from(inner.height)) {
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        for r in util::find_urls(&text) {
+            let x = inner.x.saturating_add(text[..r.start].width() as u16);
+            if x >= inner.right() {
+                continue;
+            }
+            let width = (text[r.clone()].width() as u16).min(inner.right() - x);
+            let shown = &text[r.clone()];
+            let cut = text[r.end..].starts_with('…') || shown.contains("***");
+            let prefix = shown.split("***").next().unwrap_or(shown);
+            let url = known
+                .iter()
+                .filter(|_| cut)
+                .find(|k| k.starts_with(prefix))
+                .cloned()
+                .unwrap_or_else(|| shown.to_owned());
+            out.push((Rect::new(x, inner.y + row as u16, width, 1), url));
+        }
+    }
+    out
+}
+
+/// The web links in what the details pane shows of an agent, whole.
+fn known_urls(a: &Agent) -> Vec<String> {
+    let mut texts: Vec<&str> = vec![a.command.as_str()];
+    texts.extend(a.detail.as_deref());
+    if let Some(s) = &a.session {
+        texts.extend(
+            [&s.title, &s.last_prompt, &s.last_reply]
+                .into_iter()
+                .filter_map(|t| t.as_deref()),
+        );
+        for sub in &s.subagents {
+            texts.extend(sub.task.as_deref());
+            texts.extend(sub.activity.as_deref());
+        }
+    }
+    texts.extend(a.children.iter().map(|c| c.command.as_str()));
+    texts.extend(a.guard.iter().map(|f| f.what.as_str()));
+    texts
+        .iter()
+        .flat_map(|t| util::find_urls(t).into_iter().map(|r| t[r].to_owned()))
+        .collect()
 }
 
 /// The prompt box, docked above the footer.
@@ -1941,7 +2164,15 @@ impl Col {
                     Status::Working => theme::TEXT,
                     _ => theme::MUTED,
                 };
-                Cell::from(view::activity_cell(a)).style(fg(color))
+                let mut spans = Vec::new();
+                if let Some((level, n)) = guardview::summary(a) {
+                    spans.push(Span::styled(
+                        format!("▲{n} "),
+                        fg(guardview::color(level)).add_modifier(Modifier::BOLD),
+                    ));
+                }
+                spans.push(Span::styled(view::activity_cell(a), fg(color)));
+                Cell::from(Line::from(spans))
             }
         }
     }

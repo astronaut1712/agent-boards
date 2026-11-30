@@ -16,9 +16,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{Candidate, ProcCtx, assign_by_time, by_cwd};
+use crate::guard;
 use crate::jsonl::{Follower, first_line};
 use crate::model::{
-    SUBAGENT_LINGER_SECS, SUBAGENT_STALE_SECS, SessionInfo, SubAgent, Turn, sort_subagents,
+    SUBAGENT_LINGER_SECS, SUBAGENT_STALE_SECS, SessionInfo, SubAgent, ToolCall, Turn,
+    sort_subagents,
 };
 use crate::util::{self, later, parse_ts, str_field};
 
@@ -52,7 +54,13 @@ struct State {
     last_updated: Option<DateTime<Utc>>,
     order: Vec<String>,
     messages: HashMap<String, Msg>,
+    /// Tool calls read since the guard last took them; a message rewritten with its result
+    /// repeats its calls, and the guard knows them by id.
+    tools: Vec<ToolCall>,
 }
+
+/// Tool calls a chat holds for the guard at most.
+const TOOLS: usize = 500;
 
 #[derive(Clone)]
 struct Msg {
@@ -121,10 +129,11 @@ impl Gemini {
         let mut live: HashSet<PathBuf> = paths.values().cloned().collect();
         let mut out = HashMap::new();
         for (pid, path) in &paths {
-            let Some(state) = self.chats.get(path).map(|c| &c.state) else {
+            let Some(state) = self.chats.get_mut(path).map(|c| &mut c.state) else {
                 continue;
             };
             let mut info = state.info(path);
+            info.tools = std::mem::take(&mut state.tools);
             let sub_dir = state
                 .session_id
                 .as_ref()
@@ -143,6 +152,15 @@ impl Gemini {
                 let started = self.head(&f).start;
                 let chat = self.refresh_chat(&f);
                 let sub = chat.state.info(&f);
+                info.tools
+                    .extend(
+                        std::mem::take(&mut chat.state.tools)
+                            .into_iter()
+                            .map(|mut c| {
+                                c.by = Some("subagent".into());
+                                c
+                            }),
+                    );
                 let task = chat
                     .state
                     .first_prompt()
@@ -171,7 +189,7 @@ impl Gemini {
         out
     }
 
-    fn refresh_chat(&mut self, path: &Path) -> &Chat {
+    fn refresh_chat(&mut self, path: &Path) -> &mut Chat {
         let chat = self
             .chats
             .entry(path.to_path_buf())
@@ -299,6 +317,19 @@ impl State {
     fn upsert(&mut self, m: &Value) {
         let Some(id) = str_field(m, "id") else { return };
         let tool_calls = m.get("toolCalls").and_then(Value::as_array);
+        for t in tool_calls.into_iter().flatten() {
+            let call_id = str_field(t, "id").unwrap_or_default();
+            let name = str_field(t, "name").unwrap_or("tool");
+            let ts = t
+                .get("timestamp")
+                .and_then(parse_ts)
+                .or_else(|| m.get("timestamp").and_then(parse_ts));
+            self.tools
+                .push(guard::call(call_id, ts, name, t.get("args")));
+        }
+        if self.tools.len() > TOOLS {
+            self.tools.drain(..self.tools.len() - TOOLS);
+        }
         let tokens = m.get("tokens");
         let msg = Msg {
             kind: str_field(m, "type").unwrap_or_default().to_owned(),

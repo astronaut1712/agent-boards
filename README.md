@@ -15,6 +15,8 @@ agent CLIs as processes. Besides watching, it can:
   terminal tab, or start a new agent in a new tab
 - ask a master about all the agents at once, in your own words, and have it hand work to
   the agent that should do it
+- flag agents that overstep: running without approvals or a sandbox, writing outside their
+  folder, touching secrets, risky commands, MCP tools that change things
 - list your Jira tickets with the folder and agent that fit each, and hand them out by hand
   or with autopilot
 - put the agents in the MacBook notch, with buttons on its notifications (macOS)
@@ -127,6 +129,7 @@ agent-boards focus <pid>        # bring the agent's WezTerm or tmux pane to the 
 agent-boards send <pid> "text"  # type a prompt into a waiting agent (see Sending a prompt)
 agent-boards answer <pid>       # the choices of the prompt the agent shows; `answer <pid> 2` picks one
 agent-boards ask "which agents are free?"   # ask the master (see Asking the master)
+agent-boards guard              # what the guard flagged in the agents' recent work (see Guard)
 agent-boards new codex ~/code/app   # start an agent in a new terminal tab
 agent-boards jira               # Jira tickets and which agent could take each (see Jira)
 agent-boards -a claude,codex    # only some agents
@@ -136,14 +139,16 @@ agent-boards -i 1000            # refresh every second (default: 1500 ms)
 ```
 
 Dashboard keys: arrows or `h/j/k/l` move between agents, `p` types a prompt for the selected
-agent, `m` asks the master, `z` (or space) zooms into the agent's tab, `n` starts a new agent,
-`t` opens Jira, `v` (or `tab`) cycles board → graph → table, `enter` toggles the details pane,
-`s` cycles the sort, `f` cycles the agent filter, `r` refreshes now, `q` quits. The Jira view
-has keys of its own, listed in its footer (see [Jira](#jira-suggesting-and-assigning-tickets)).
+agent, `m` asks the master, `!` lists what the guard flagged, `z` (or space) zooms into the
+agent's tab, `n` starts a new agent, `t` opens Jira, `v` (or `tab`) cycles board → graph →
+table, `enter` toggles the details pane, `s` cycles the sort, `f` cycles the agent filter, `r`
+refreshes now, `q` quits. The Jira view has keys of its own, listed in its footer (see
+[Jira](#jira-suggesting-and-assigning-tickets)).
 
 The mouse works too: click a card, a table row, or a session or provider in the graph to
-select it, and scroll to move the selection. While agent-boards has the mouse, hold `Shift`
-(`Option` in iTerm2) to select text in the terminal.
+select it, and scroll to move the selection. Web links (`https://…`) in the details pane and
+in a zoomed tab are underlined, and a click opens them in the browser. While agent-boards has
+the mouse, hold `Shift` (`Option` in iTerm2) to select text in the terminal.
 
 The board uses 24-bit color when the terminal advertises it (`COLORTERM=truecolor`, iTerm2,
 WezTerm, Ghostty, kitty, VS Code, ...) and falls back to the 256-color palette otherwise.
@@ -293,7 +298,9 @@ agent-boards new --list                             # agents and recent folders,
 Press `z` (or space) on an agent to see its terminal tab enlarged and live, colors and all,
 as it reads a few times a second (WezTerm's `cli get-text`, tmux's `capture-pane`). `←`/`→`
 switch to the other agents, `p` types a prompt to it, `enter` jumps to the real tab and `esc`
-closes. It works for agents running in WezTerm or tmux.
+closes. A click on a web link opens it: one written out in the text (joined again when the
+tab wrapped it), or a hyperlink the agent printed behind a label. Links to files aren't
+opened. It works for agents running in WezTerm or tmux.
 
 ## Sending a prompt
 
@@ -365,6 +372,116 @@ The settings live in `~/.config/agent-boards/master.json`, both optional:
 `ask --master codex --model …` overrides them. The master's provider (Anthropic for Claude
 Code, OpenAI for Codex) gets what is described above about all your agents, whichever
 provider they use themselves.
+
+## Guard: agents that overstep
+
+The guard flags what an agent does beyond what it should: running without approvals,
+writing outside its folder, touching secrets, risky commands, MCP tools that change things.
+It reads what agent-boards reads anyway, each session's log and the processes an agent
+starts, and works without any setup.
+
+| Check | What it flags | Level |
+| --- | --- | --- |
+| `permissions` | A session that skips approvals or runs without a sandbox: Claude Code in `bypassPermissions`, Codex with `danger-full-access`, Kiro with `--trust-all-tools`, Gemini with `--yolo`, Copilot with `--allow-all-tools` | warn |
+| `outside` | A file written or deleted outside the agent's folder, by an edit tool or by `>`, `>>`, `tee`, `cp`, `mv`, `ln`, `sed -i`, `rm`… The folder is the git repository the agent runs in, other worktrees of that repository included | alert |
+| `secrets` | A tool or command that reads or writes where secrets are kept: `~/.ssh`, `~/.aws/credentials`, `~/.kube/config`, `~/.netrc`, `.env` files, `*.pem` and `*.key` files, the keychain (`security find-generic-password`)… | alert |
+| `commands` | `sudo`; `rm -r` of `/`, `~` or the agent's whole folder; force pushes (an alert to a protected branch, else a warning; `--force-with-lease` only to a protected one); pushes to `main`, `master`, `release`…; `git reset --hard`, `git clean -f`; `terraform apply` and `destroy`, `kubectl delete`, `apply`, `rollout restart`…, `helm upgrade`, AWS calls that change things (`delete-…`, `put-…`, `s3 rm`…): a warning, an alert on production; `kubectl exec` on production; `curl … \| sh`; `DROP TABLE` through a database client; `npm publish`, `gh pr merge`, `chmod 777`, `dd of=/dev/…` | warn or alert |
+| `mcp` | An MCP tool whose name says it changes things (`createJiraIssue`, `transitionJiraIssue`, `jira_update_issue`…), unless its server marks it read-only | warn |
+
+Production is one of the words `prod`, `production` or `prd` in the command, the kube
+context (`--context`, else the current context of `$KUBECONFIG` or `~/.kube/config` as
+agent-boards sees it), the terraform folder or workspace, or the AWS profile. `shop-prod` is
+production, `product-api` isn't.
+
+Where it shows:
+
+- the header counts the findings (`▲ 3 guard`), red when one of them is an alert; each card
+  has `▲ N` in its bottom border, and the table puts `▲N` before the activity
+- the details pane has a `guard` row with the latest finding, and its `model` row shows the
+  session's permission mode (`mode auto`, `mode danger-full-access · on-request`)
+- a new finding shows in the footer for a few seconds; when the dashboard starts, a line
+  says how many the agents' recent work already has
+- `!` lists them all, newest first, with the command, file or tool; `enter` selects the
+  agent, `esc` closes
+- in the notch, an agent's row shows `⚠ N`, and a new alert drops out of the notch with
+  `Open`
+- `agent-boards guard` prints them; `--json` adds each agent's permission modes
+
+| Agent | Tool calls from | Permission mode from |
+| --- | --- | --- |
+| Claude Code | `tool_use` in the transcript, sub-agents' too | `permissionMode` in the transcript; `--dangerously-skip-permissions`, `--permission-mode` |
+| Codex | commands, file changes and MCP calls in the rollout, and its tool calls | `sandbox_policy` and `approval_policy` in the rollout; `--sandbox`, `--ask-for-approval`, `--yolo` |
+| Kiro CLI | `tool_call` in `messages.jsonl` and in sub-agent logs | `--trust-all-tools` |
+| Gemini CLI | `toolCalls` in the chat | `--yolo`, `--approval-mode` |
+| Others, Antigravity | only the processes they start | `--yolo`, `--dangerously-skip-permissions` |
+
+The processes every agent starts are checked as well, which catches a command run from a
+script (`make deploy` running `terraform apply`) when it lives long enough to be seen; the
+process list is read at each refresh, every 1.5 seconds by default.
+
+The guard reports and blocks nothing. By the time a command shows in a log it has usually
+run; the exception is a call waiting for your approval, which Claude Code logs before it
+asks. To prevent rather than detect, use the agents' own permissions: `permissions.deny`
+and `PreToolUse` hooks in Claude Code, Codex's sandbox (`--sandbox workspace-write`), Kiro's
+tool trust settings.
+
+### Guard settings
+
+`agent-boards guard init` writes `~/.config/agent-boards/guard.json` to edit, and
+`agent-boards guard config` prints the settings in effect, built-in lists included. Every key
+is optional. A list adds to the built-in one, and an entry starting with `!` makes an
+exception:
+
+```json
+{
+  "enabled": true,
+  "checks": { "permissions": true, "outside": true, "secrets": true, "commands": true, "mcp": true },
+  "modes": ["auto"],
+  "protected_branches": ["develop", "!release"],
+  "prod_words": ["live"],
+  "allow_paths": ["~/code/work"],
+  "secret_paths": ["~/work/keys", "!**/.env.local"],
+  "commands": ["psql *prod*", "docker system prune*"],
+  "allow_commands": ["rm -rf node_modules*"],
+  "allow_mcp": ["atlassian/addCommentToJiraIssue", "code-review-graph/*"],
+  "ignore_folders": ["~/code/playground"]
+}
+```
+
+| Key | What it is | Built in |
+| --- | --- | --- |
+| `enabled` | `false` turns the guard off | `true` |
+| `checks` | each check, on or off | all on |
+| `modes` | permission modes to warn about | `bypassPermissions`, `danger-full-access`, `trust-all-tools`, `allow-all-tools`, `yolo` |
+| `protected_branches` | branches nothing should push to directly | `main`, `master`, `release`, `release/*`, `production`, `prod` |
+| `prod_words` | words that mark production | `prod`, `production`, `prd` |
+| `allow_paths` | where agents may write outside their folder | `/tmp`, `/var/folders`, `/dev/null`, `~/.claude/plans`, `~/.claude/projects/*/memory` |
+| `secret_paths` | where secrets are kept | see `agent-boards guard config` |
+| `commands` | more commands to flag, as alerts | none |
+| `allow_commands` | commands not to flag | none |
+| `allow_mcp` | MCP tools not to flag, as `server/tool` | none |
+| `ignore_folders` | folders whose agents aren't checked | none |
+
+How the patterns match:
+
+- a path pattern matches that path and everything under it; `~` is your home directory, `*`
+  matches within one name and `**` across folders (`**/.env` is a `.env` anywhere)
+- a command pattern matches one whole command (each part of `a && b | c` on its own, quotes
+  taken off, case ignored), and `*` matches anything: `"docker system prune*"`
+- a branch pattern matches the branch name, `*` within one part: `release/*`
+- modes and production words match whole words, case ignored
+
+Some settings worth making:
+
+- agents that work across the repositories in one folder: `"allow_paths": ["~/code/work"]`
+- `.env` files read on purpose: `"secret_paths": ["!**/.env"]`
+- Claude Code's `auto` mode counted as a warning too: `"modes": ["auto"]`
+- a noisy MCP server: `"allow_mcp": ["db/*"]`
+
+The file is read again when it changes, and the dashboard, the notch and `agent-boards
+stream` use it from their next refresh, checking what they saw again. A mistake in it (bad
+JSON, an unknown key) shows in the dashboard and in `agent-boards guard config`, and the
+built-in settings apply until it is fixed.
 
 ## Jira: suggesting and assigning tickets
 
@@ -527,6 +644,9 @@ Agent Notch shows your agents in the MacBook notch, like the iPhone's Dynamic Is
     agent's terminal as `agent-boards send` does, `esc` cancels
   - *failed*: `Continue` types "continue"
   - `Open`, or a click on the line, jumps to the agent's terminal
+- **when the guard raises an alert** (see [Guard](#guard-agents-that-overstep)), a red line
+  says what the agent did, with `Open`; an agent's row in the list shows how many findings
+  it has
 
 ```sh
 make install-notch     # installs agent-boards and ~/Applications/AgentNotch.app, then starts it
@@ -604,14 +724,16 @@ never taken for the main session of its parent's process.
 ## What agent-boards reads and types
 
 Watching is read-only: agent-boards reads the process list and the agents' session files,
-and changes neither. The only file it writes is its record of the Jira tickets it handed out
-(`~/.config/agent-boards/assignments.json`). It types into an agent's terminal only when you
+and changes neither. The only files it writes are its record of the Jira tickets it handed
+out (`~/.config/agent-boards/assignments.json`) and, when you run `agent-boards guard init`,
+the guard's settings. It types into an agent's terminal only when you
 ask it to (a prompt, an answer to a prompt, a ticket you hand over, a prompt from the master
 you accept, a button in the notch) or when Jira autopilot is on.
 
 Commands, prompts and replies shown on screen have credential-looking values masked
-(`TOKEN=***`, `--api-key ***`, `Bearer ***`, `https://user:***@host`, `?access_token=***`).
-`list --json` prints prompts and replies unmasked. Nothing about your agents leaves the
+(`TOKEN=***`, `--api-key ***`, `Bearer ***`, `https://user:***@host`, `?access_token=***`),
+and so do the commands in what the guard reports. `list --json` prints prompts and replies
+unmasked. Nothing about your agents leaves the
 machine unless you ask the master, which sends its provider a short, masked summary of each
 (see [Asking the master](#asking-the-master)).
 

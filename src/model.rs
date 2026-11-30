@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
+pub use crate::guard::Finding;
+
 /// The agent CLIs we know how to detect.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ValueEnum,
@@ -196,6 +198,37 @@ pub struct SessionInfo {
     pub infer_approval: bool,
     /// Helper agents this session spawned: running ones first, then recently finished ones.
     pub subagents: Vec<SubAgent>,
+    /// The permission mode, sandbox and approval policy its log reports (Claude Code's
+    /// `permissionMode`, Codex's `sandbox_policy` and `approval_policy`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<String>,
+    /// Tool calls logged since the previous snapshot, for the guard.
+    #[serde(skip)]
+    pub tools: Vec<ToolCall>,
+}
+
+/// A tool call as an agent's log records it: what the guard checks.
+#[derive(Debug, Clone, Default)]
+pub struct ToolCall {
+    /// The log's id for the call; empty when it has none.
+    pub id: String,
+    pub at: Option<DateTime<Utc>>,
+    /// The tool's name, as the agent calls it (`Bash`, `exec_command`, `mcp__jira__getIssue`).
+    pub name: String,
+    /// The command line, for a shell tool.
+    pub command: Option<String>,
+    /// Files it reads or writes, as given: absolute, `~/…` or relative to `cwd`.
+    pub paths: Vec<String>,
+    /// Where it runs, when the call says.
+    pub cwd: Option<PathBuf>,
+    /// An MCP tool: its server and its name.
+    pub mcp: Option<(String, String)>,
+    /// The MCP server marks the tool as read-only.
+    pub read_only: bool,
+    /// The git branch the session was on when it made the call.
+    pub branch: Option<String>,
+    /// The sub-agent that made it.
+    pub by: Option<String>,
 }
 
 /// A helper agent spawned by the main one: Claude's Agent tool, Kiro sub-agents,
@@ -274,6 +307,13 @@ pub struct Agent {
     /// PID of the agent that started this one (e.g. Kiro running `codex exec`).
     pub parent_agent: Option<u32>,
     pub session: Option<SessionInfo>,
+    /// How freely it may act: its permission mode, sandbox and approval policy, from its
+    /// log or its command line (`auto`, `danger-full-access`, `trust-all-tools`...).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<String>,
+    /// What the guard flagged, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guard: Vec<Finding>,
 }
 
 impl Agent {

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Duration, Utc};
 
+use crate::guard::Guard;
 use crate::model::{Agent, AgentKind, ChildProc, SessionInfo, Status, Turn};
 use crate::process::{self, Detected, ProcInfo, Scanner};
 use crate::providers::{
@@ -24,6 +25,8 @@ pub struct Options {
 pub struct Snapshot {
     pub agents: Vec<Agent>,
     pub taken_at: DateTime<Utc>,
+    /// A guard settings file that couldn't be read.
+    pub guard_error: Option<String>,
 }
 
 pub struct Collector {
@@ -34,6 +37,7 @@ pub struct Collector {
     kiro: Kiro,
     gemini: Gemini,
     agy: Antigravity,
+    guard: Guard,
 }
 
 /// Processes started this long after the agent are its tool runs and jobs, not its runtime.
@@ -49,6 +53,7 @@ impl Collector {
             kiro: Kiro::new(),
             gemini: Gemini::new(),
             agy: Antigravity::new(),
+            guard: Guard::new(),
         }
     }
 
@@ -93,7 +98,7 @@ impl Collector {
         sessions.extend(self.gemini.sessions(&of_kind(AgentKind::Gemini)));
         sessions.extend(self.agy.sessions(&of_kind(AgentKind::Antigravity)));
 
-        let agents = detected
+        let mut agents: Vec<Agent> = detected
             .iter()
             .map(|d| {
                 build_agent(
@@ -105,9 +110,11 @@ impl Collector {
                 )
             })
             .collect();
+        self.guard.check(&mut agents, &procs);
         Snapshot {
             agents,
             taken_at: now,
+            guard_error: self.guard.error.clone(),
         }
     }
 }
@@ -151,6 +158,8 @@ fn build_agent(
         children,
         parent_agent: d.parent,
         session,
+        modes: Vec::new(),
+        guard: Vec::new(),
     }
 }
 

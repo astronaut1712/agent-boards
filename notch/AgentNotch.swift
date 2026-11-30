@@ -26,13 +26,27 @@ struct Agent: Decodable, Identifiable, Equatable {
     let what: String?
     let since: Int?
     let subagents: Int
+    /// What agent-boards' guard flagged, newest first; older agent-boards sends none.
+    let findings: [Finding]?
 
     var id: Int { pid }
 
     enum CodingKeys: String, CodingKey {
         case pid, kind, name, project, status, doing, tool, what, since, subagents
         case toolKind = "tool_kind"
+        case findings = "guard"
     }
+}
+
+/// Something the guard flagged: a risky command, a file written outside the agent's folder...
+struct Finding: Decodable, Equatable, Identifiable {
+    let id: String
+    /// `alert` or `warn`.
+    let level: String
+    let check: String?
+    let why: String?
+    let what: String?
+    let at: Int?
 }
 
 struct StreamLine: Decodable {
@@ -77,8 +91,10 @@ struct Peek: Equatable, Identifiable {
     /// The outcome of something done from the notch: no buttons, a click opens the agent.
     var note = false
 
-    /// Input wanted, a finished turn or a failed one, from an agent we can reach.
-    var hasActions: Bool { !note && pid != 0 && ["input", "waiting", "failed"].contains(status) }
+    /// Input wanted, a finished turn, a failed one or a guard alert, from an agent we can reach.
+    var hasActions: Bool {
+        !note && pid != 0 && ["input", "waiting", "failed", "guard"].contains(status)
+    }
 }
 
 /// What `agent-boards answer PID --json` reads off the screen of an agent that needs you.
@@ -126,6 +142,7 @@ enum Palette {
         case "input": return Color(rgb: 0xF472B6)
         case "waiting": return Color(rgb: 0xFACC15)
         case "failed": return Color(rgb: 0xF87171)
+        case "guard": return Color(rgb: 0xF87171)
         case "working": return Color(rgb: 0x4ADE80)
         case "idle": return Color(rgb: 0x64748B)
         default: return Color(rgb: 0x94A3B8)
@@ -194,6 +211,8 @@ final class Store: ObservableObject {
     @Published private(set) var peek: Peek?
 
     private var loaded = false
+    /// Guard findings already seen, so only new alerts drop out of the notch.
+    private var flagged = Set<String>()
     private var process: Process?
     private var buffer = Data()
     private var stopping = false
@@ -304,6 +323,17 @@ final class Store: ObservableObject {
                     break
                 }
             }
+            // An alert the guard just raised: a risky command, a secret, a file outside.
+            let fresh = new.flatMap { a in
+                (a.findings ?? []).filter { $0.level == "alert" && !flagged.contains($0.id) }.map { (a, $0) }
+            }
+            if let (a, f) = fresh.first {
+                let more = fresh.count > 1 ? " (+\(fresh.count - 1))" : ""
+                show(Peek(pid: a.pid, status: "guard", title: "\(a.project): \(f.why ?? "flagged")\(more)", detail: f.what))
+            }
+        }
+        for a in new {
+            for f in a.findings ?? [] { flagged.insert(f.id) }
         }
         loaded = true
         problem = nil
@@ -864,6 +894,7 @@ struct PeekLine: View {
         switch peek.status {
         case "input": symbol = "exclamationmark.bubble.fill"
         case "failed": symbol = "xmark.octagon.fill"
+        case "guard": symbol = "exclamationmark.triangle.fill"
         case "working": symbol = "play.circle.fill"
         default: symbol = "checkmark.circle.fill"
         }
@@ -924,6 +955,13 @@ struct PeekActions: View {
                 replyField
             } else if peek.status == "input" {
                 choices
+            } else if peek.status == "guard" {
+                HStack(spacing: 6) {
+                    open
+                    Spacer(minLength: 0)
+                    ActionButton(title: nil, symbol: "xmark", tint: Palette.muted) { store.dismissPeek() }
+                        .help("Dismiss; `!` in agent-boards lists everything the guard flagged")
+                }
             } else {
                 HStack(spacing: 6) {
                     if peek.status == "waiting" {
@@ -1183,6 +1221,16 @@ struct Row: View {
             Text(agent.kind)
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(Palette.provider(agent.kind))
+            if let f = agent.findings, !f.isEmpty {
+                // What the guard flagged: red with an alert among them, else yellow.
+                HStack(spacing: 2) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text("\(f.count)")
+                }
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Palette.status(f.contains { $0.level == "alert" } ? "failed" : "waiting"))
+                .help(f.first?.why ?? "")
+            }
             Spacer(minLength: 8)
             Doing(agent: agent)
                 .lineLimit(1)
@@ -1587,6 +1635,9 @@ func snapshot(to dir: String) {
         store.dismissPeek()
         store.show(Peek(pid: a.pid, status: "failed", title: "\(a.project) failed", detail: "API Error: 529 overloaded"))
         render("peek-failed")
+        store.dismissPeek()
+        store.show(Peek(pid: a.pid, status: "guard", title: "\(a.project): force push to main", detail: "git push --force origin main"))
+        render("peek-guard")
         store.dismissPeek()
         store.show(Peek(pid: a.pid, status: "waiting", title: "\(a.project) finished", detail: a.what))
         store.startReply()

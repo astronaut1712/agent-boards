@@ -16,9 +16,11 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 
 use super::ProcCtx;
+use crate::guard;
 use crate::jsonl::Follower;
 use crate::model::{
-    SUBAGENT_LINGER_SECS, SUBAGENT_STALE_SECS, SessionInfo, SubAgent, Turn, sort_subagents,
+    SUBAGENT_LINGER_SECS, SUBAGENT_STALE_SECS, SessionInfo, SubAgent, ToolCall, Turn,
+    sort_subagents,
 };
 use crate::util::{self, describe_tool, later, parse_ts, str_field};
 
@@ -58,6 +60,18 @@ struct SubLog {
     activity: Option<String>,
     /// Kiro logs a tool call only once it has finished, so a running tool shows as unknown.
     turn: Turn,
+    /// Tool calls logged since the guard last took them.
+    tools: Vec<ToolCall>,
+}
+
+/// Tool calls a log holds for the guard at most.
+const TOOLS: usize = 500;
+
+fn keep(tools: &mut Vec<ToolCall>, call: ToolCall) {
+    tools.push(call);
+    if tools.len() > TOOLS {
+        tools.drain(..tools.len() - TOOLS);
+    }
 }
 
 #[derive(Default)]
@@ -75,6 +89,8 @@ struct State {
     context_pct: Option<f64>,
     credits: f64,
     subs: Vec<KiroSub>,
+    /// Tool calls logged since the guard last took them.
+    tools: Vec<ToolCall>,
 }
 
 impl Kiro {
@@ -163,6 +179,7 @@ impl Kiro {
                 log.state.apply(v);
             }
         }
+        let mut tools = std::mem::take(&mut log.state.tools);
         let s = &log.state;
 
         let mut turn = s.turn.clone();
@@ -177,6 +194,7 @@ impl Kiro {
             (Some(actual), "auto") => format!("auto ({actual})"),
             _ => m.to_owned(),
         });
+        let subagents = collect_subs(&mut self.sub_logs, dir, &s.subs, sub_live, &mut tools);
         SessionInfo {
             id: str_field(&meta, "id").map(str::to_owned),
             title: str_field(&meta, "title")
@@ -191,7 +209,8 @@ impl Kiro {
             last_reply: s.last_reply.clone(),
             context_pct: s.context_pct,
             credits: (s.credits > 0.0).then_some(s.credits),
-            subagents: collect_subs(&mut self.sub_logs, dir, &s.subs, sub_live),
+            subagents,
+            tools,
             ..Default::default()
         }
     }
@@ -297,6 +316,7 @@ impl State {
                     let name = str_field(p, "toolName")
                         .or_else(|| str_field(p, "title"))
                         .unwrap_or("tool");
+                    keep(&mut self.tools, guard::call(&id, ts, name, p.get("args")));
                     self.pending.push((id, describe_tool(name, p.get("args"))));
                 }
                 self.sync(ts);
@@ -376,11 +396,13 @@ impl State {
 }
 
 /// Running sub-agents (with what they did last) plus the ones that finished a moment ago.
+/// The tool calls of running ones go to `calls`.
 fn collect_subs(
     sub_logs: &mut HashMap<PathBuf, SubLog>,
     dir: &Path,
     subs: &[KiroSub],
     live: &mut HashSet<PathBuf>,
+    calls: &mut Vec<ToolCall>,
 ) -> Vec<SubAgent> {
     let now = Utc::now();
     let mut out = Vec::new();
@@ -408,8 +430,13 @@ fn collect_subs(
             last_ts: None,
             activity: None,
             turn: Turn::Unknown,
+            tools: Vec::new(),
         });
         log.refresh();
+        calls.extend(std::mem::take(&mut log.tools).into_iter().map(|mut c| {
+            c.by = Some(s.name.clone());
+            c
+        }));
         let last = later(log.last_ts, s.started);
         // No completion event and silent for a long time: the parent probably died mid-run.
         if last.is_some_and(|t| (now - t).num_seconds() > SUBAGENT_STALE_SECS) {
@@ -437,7 +464,8 @@ impl SubLog {
             return;
         };
         for v in &batch.values {
-            self.last_ts = later(self.last_ts, v.get("timestamp").and_then(parse_ts));
+            let ts = v.get("timestamp").and_then(parse_ts);
+            self.last_ts = later(self.last_ts, ts);
             let p = &v["payload"];
             match str_field(p, "type") {
                 Some("tool_call") => {
@@ -445,6 +473,8 @@ impl SubLog {
                         .or_else(|| str_field(p, "title"))
                         .unwrap_or("tool");
                     if name != "subagent_response" {
+                        let id = str_field(p, "toolCallId").unwrap_or_default();
+                        keep(&mut self.tools, guard::call(id, ts, name, p.get("args")));
                         self.activity = Some(describe_tool(name, p.get("args")));
                         self.turn = Turn::Unknown;
                     }

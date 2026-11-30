@@ -8,6 +8,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Widget};
 use unicode_width::UnicodeWidthStr;
 
+use crate::guard::Level;
+use crate::guardview;
 use crate::model::{Agent, AgentKind, Status, SubAgent, Turn};
 use crate::sprites::{self, Pose, Sprite};
 use crate::theme::{self, Rgb};
@@ -534,14 +536,24 @@ pub fn draw_card(buf: &mut Buffer, area: Rect, card: &Card, t: f64, now: DateTim
         ),
         Style::new().fg(theme::DIM.c()),
     );
-    Block::bordered()
+    let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(border.c()).bg(bg.c()))
         .style(Style::new().bg(bg.c()))
         .title_top(Line::from(vec![Span::raw(" "), badge, Span::raw(" ")]))
         .title_top(Line::from(name).right_aligned())
-        .title_bottom(Line::from(footer).right_aligned())
-        .render(area, buf);
+        .title_bottom(Line::from(footer).right_aligned());
+    // What the guard flagged: how many, in the color of the worst.
+    if let Some((worst, n)) = guardview::summary(a) {
+        let mark = Span::styled(
+            format!(" ▲ {n} "),
+            Style::new()
+                .fg(guardview::color(worst).c())
+                .add_modifier(Modifier::BOLD),
+        );
+        block = block.title_bottom(Line::from(vec![Span::raw(" "), mark]));
+    }
+    block.render(area, buf);
 
     let inner = area.inner(Margin::new(1, 1));
     if inner.width < 20 || inner.height < 5 {
@@ -822,6 +834,27 @@ pub fn draw_header(buf: &mut Buffer, area: Rect, agents: Option<&[Agent]>, right
                         .bg(color.c())
                         .add_modifier(Modifier::BOLD),
                 );
+            }
+            // What the guard flagged, across agents.
+            let levels: Vec<Level> = agents
+                .iter()
+                .flat_map(|a| a.guard.iter().map(|f| f.level))
+                .collect();
+            if let Some(worst) = levels.iter().max() {
+                let pill = format!(" ▲ {} guard ", levels.len());
+                if x + 2 + pill.width() as u16 <= end {
+                    x = put(
+                        buf,
+                        x + 2,
+                        y,
+                        &pill,
+                        end.saturating_sub(x + 2),
+                        Style::new()
+                            .fg(theme::INK.c())
+                            .bg(guardview::color(*worst).c())
+                            .add_modifier(Modifier::BOLD),
+                    );
+                }
             }
         }
     }

@@ -59,7 +59,7 @@ impl ToolKind {
     }
 
     /// Guesses the kind from the words of a tool name (`run_shell_command`, `WebFetch`).
-    fn of(name: &str) -> Self {
+    pub fn of(name: &str) -> Self {
         let mut words: Vec<String> = Vec::new();
         let mut prev_lower = false;
         for c in name.chars() {
@@ -89,6 +89,7 @@ impl ToolKind {
             ToolKind::Shell
         } else if has(&[
             "edit", "write", "patch", "replace", "insert", "create", "notebook", "delete", "move",
+            "append",
         ]) {
             ToolKind::Edit
         } else if has(&["grep", "glob", "search", "find", "rg"]) {

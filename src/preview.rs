@@ -27,6 +27,8 @@ pub struct Preview {
     pub pid: u32,
     pane: Option<Pane>,
     lines: Vec<Line<'static>>,
+    /// The web links in `lines`.
+    links: Vec<ansi::Link>,
     error: Option<String>,
     pending: Option<Receiver<Capture>>,
     last: Option<Instant>,
@@ -39,6 +41,7 @@ impl Preview {
             pid,
             pane: None,
             lines: Vec::new(),
+            links: Vec::new(),
             error: None,
             pending: None,
             last: None,
@@ -61,7 +64,7 @@ impl Preview {
             match result {
                 Ok((pane, text)) => {
                     self.pane = Some(pane);
-                    let mut lines = ansi::lines(&text);
+                    let ansi::Text { mut lines, links } = ansi::parse(&text);
                     // Blank rows under the last output would push it out of view.
                     while lines
                         .last()
@@ -69,6 +72,7 @@ impl Preview {
                     {
                         lines.pop();
                     }
+                    self.links = links.into_iter().filter(|l| l.line < lines.len()).collect();
                     self.lines = lines;
                     self.error = None;
                     self.updated = Some(Instant::now());
@@ -92,9 +96,16 @@ impl Preview {
         }
     }
 
-    pub fn draw(&self, buf: &mut Buffer, area: Rect, agent: Option<&Agent>, t: f64) {
+    /// Draws the pane, and gives where its web links are on screen, to open on a click.
+    pub fn draw(
+        &self,
+        buf: &mut Buffer,
+        area: Rect,
+        agent: Option<&Agent>,
+        t: f64,
+    ) -> Vec<(Rect, String)> {
         if area.width < 20 || area.height < 5 {
-            return;
+            return Vec::new();
         }
         let ac = agent.map_or(theme::MUTED, |a| theme::agent(a.kind));
         let title = match agent {
@@ -138,7 +149,7 @@ impl Preview {
             .title_top(Line::styled(live, Style::new().fg(theme::DIM.c())).right_aligned())
             .title_bottom(
                 Line::styled(
-                    " enter go to the tab · p prompt · ←→ other agents · esc close ",
+                    " click a link to open it · enter go to the tab · p prompt · ←→ other agents · esc close ",
                     Style::new().fg(theme::DIM.c()),
                 )
                 .right_aligned(),
@@ -158,11 +169,33 @@ impl Preview {
                 inner.width.saturating_sub(4),
                 Style::new().fg(theme::MUTED.c()),
             );
-            return;
+            return Vec::new();
         }
         // The bottom of the screen is where the agent writes; keep it in view.
         let rows = usize::from(inner.height);
-        let lines = &self.lines[self.lines.len().saturating_sub(rows)..];
-        Paragraph::new(lines.to_vec()).render(inner, buf);
+        let first = self.lines.len().saturating_sub(rows);
+        Paragraph::new(self.lines[first..].to_vec()).render(inner, buf);
+        let mut links = Vec::new();
+        for l in self.links.iter().filter(|l| l.line >= first) {
+            let y = inner.y + (l.line - first) as u16;
+            let x = inner.x.saturating_add(l.col as u16);
+            if y >= inner.bottom() || x >= inner.right() {
+                continue;
+            }
+            let width = (l.width as u16).min(inner.right() - x);
+            let rect = Rect::new(x, y, width, 1);
+            underline(buf, rect);
+            links.push((rect, l.url.clone()));
+        }
+        links
+    }
+}
+
+/// Marks a link as one.
+pub fn underline(buf: &mut Buffer, rect: Rect) {
+    for x in rect.left()..rect.right() {
+        if let Some(cell) = buf.cell_mut((x, rect.y)) {
+            cell.modifier.insert(Modifier::UNDERLINED);
+        }
     }
 }

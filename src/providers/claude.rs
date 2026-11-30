@@ -15,9 +15,11 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::{Candidate, ProcCtx, assign_by_time, by_cwd};
+use crate::guard;
 use crate::jsonl::Follower;
 use crate::model::{
-    SUBAGENT_LINGER_SECS, SUBAGENT_STALE_SECS, SessionInfo, SubAgent, Turn, sort_subagents,
+    SUBAGENT_LINGER_SECS, SUBAGENT_STALE_SECS, SessionInfo, SubAgent, ToolCall, Turn,
+    sort_subagents,
 };
 use crate::util::{self, content_text, describe_tool, later, parse_ts, str_field};
 
@@ -51,7 +53,14 @@ struct State {
     context_tokens: Option<u64>,
     /// This transcript belongs to a sub-agent (every line is marked as sidechain).
     subagent: bool,
+    /// The latest `permissionMode` (`default`, `auto`, `acceptEdits`, `bypassPermissions`...).
+    permission_mode: Option<String>,
+    /// Tool calls logged since the guard last took them.
+    tools: Vec<ToolCall>,
 }
+
+/// Tool calls a transcript holds for the guard at most; a first read of a long one has more.
+const TOOLS: usize = 500;
 
 struct Registry {
     session_id: Option<String>,
@@ -135,8 +144,8 @@ impl Claude {
             let registry = registries.get(&p.pid);
             let path = paths.get(&p.pid);
             let state = path
-                .and_then(|path| self.transcripts.get(path))
-                .map(|t| &t.state);
+                .and_then(|path| self.transcripts.get_mut(path))
+                .map(|t| &mut t.state);
             if state.is_some() || registry.is_some() {
                 out.insert(p.pid, build_info(state, registry, path));
             }
@@ -146,9 +155,11 @@ impl Claude {
         let mut live: HashSet<PathBuf> = paths.values().cloned().collect();
         let mut metas_seen: HashSet<PathBuf> = HashSet::new();
         for (pid, path) in &paths {
-            let subs = self.subagents(path, now, &mut live, &mut metas_seen);
+            let mut calls = Vec::new();
+            let subs = self.subagents(path, now, &mut live, &mut metas_seen, &mut calls);
             if let Some(info) = out.get_mut(pid) {
                 info.subagents = subs;
+                info.tools.extend(calls);
             }
         }
         self.transcripts.retain(|path, _| live.contains(path));
@@ -157,12 +168,14 @@ impl Claude {
     }
 
     /// Sub-agents of a session: `<project>/<session-id>/subagents/agent-*.{jsonl,meta.json}`.
+    /// The tool calls of running ones go to `calls`.
     fn subagents(
         &mut self,
         main: &Path,
         now: DateTime<Utc>,
         live: &mut HashSet<PathBuf>,
         metas_seen: &mut HashSet<PathBuf>,
+        calls: &mut Vec<ToolCall>,
     ) -> Vec<SubAgent> {
         let dir = main.with_extension("").join("subagents");
         let mut out = Vec::new();
@@ -190,6 +203,10 @@ impl Claude {
             let mut activity = Some("done".to_owned());
             let mut turn = Turn::Idle;
             let mut last = Some(modified);
+            let name = str_field(&meta, "name")
+                .or_else(|| str_field(&meta, "agentType"))
+                .unwrap_or("agent")
+                .to_owned();
             if running {
                 live.insert(log.clone());
                 let t = self
@@ -200,13 +217,14 @@ impl Claude {
                 activity = t.state.turn.describe();
                 turn = t.state.turn.clone();
                 last = later(t.state.last_ts, last);
+                calls.extend(std::mem::take(&mut t.state.tools).into_iter().map(|mut c| {
+                    c.by = Some(name.clone());
+                    c
+                }));
             }
             out.push(SubAgent {
                 id: stem.trim_start_matches("agent-").to_owned(),
-                name: str_field(&meta, "name")
-                    .or_else(|| str_field(&meta, "agentType"))
-                    .unwrap_or("agent")
-                    .to_owned(),
+                name,
                 task: str_field(&meta, "description").map(str::to_owned),
                 running,
                 failed: false,
@@ -288,12 +306,14 @@ fn sanitize(cwd: &Path) -> String {
 }
 
 fn build_info(
-    state: Option<&State>,
+    state: Option<&mut State>,
     reg: Option<&Registry>,
     path: Option<&PathBuf>,
 ) -> SessionInfo {
-    let empty = State::default();
-    let s = state.unwrap_or(&empty);
+    let mut empty = State::default();
+    let s = state.unwrap_or(&mut empty);
+    let tools = std::mem::take(&mut s.tools);
+    let s = &*s;
     let mut turn = s.turn.clone();
     let mut turn_since = s.turn_since;
     // The registry is the live UI state; the transcript only fills in details.
@@ -340,6 +360,8 @@ fn build_info(
         last_prompt: s.last_prompt.clone(),
         last_reply: s.last_reply.clone(),
         context_tokens: s.context_tokens,
+        modes: s.permission_mode.iter().cloned().collect(),
+        tools,
         ..Default::default()
     }
 }
@@ -395,11 +417,17 @@ impl State {
         if let Some(id) = str_field(v, "sessionId") {
             self.session_id = Some(id.to_owned());
         }
+        if let Some(m) = str_field(v, "permissionMode") {
+            self.permission_mode = Some(m.to_owned());
+        }
         // A sub-agent transcript is all sidechain; there it is the main line.
         let sidechain = !self.subagent
             && v.get("isSidechain")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+        if str_field(v, "type") == Some("assistant") {
+            self.record_tools(v, ts, sidechain);
+        }
         match str_field(v, "type") {
             Some("ai-title") => self.ai_title = str_field(v, "aiTitle").map(str::to_owned),
             Some("summary") => self.summary = str_field(v, "summary").map(str::to_owned),
@@ -423,6 +451,30 @@ impl State {
         }
         self.turn_since = ts;
         self.pending.clear();
+    }
+
+    /// Keeps the tool calls of an assistant message for the guard; inline sub-agent messages
+    /// (sidechain) count too.
+    fn record_tools(&mut self, v: &Value, ts: Option<DateTime<Utc>>, sidechain: bool) {
+        let Value::Array(blocks) = &v["message"]["content"] else {
+            return;
+        };
+        for b in blocks
+            .iter()
+            .filter(|b| str_field(b, "type") == Some("tool_use"))
+        {
+            let id = str_field(b, "id").unwrap_or_default();
+            let name = str_field(b, "name").unwrap_or("tool");
+            let mut call = guard::call(id, ts, name, b.get("input"));
+            call.branch = str_field(v, "gitBranch").map(str::to_owned);
+            if sidechain {
+                call.by = Some("sub-agent".into());
+            }
+            self.tools.push(call);
+        }
+        if self.tools.len() > TOOLS {
+            self.tools.drain(..self.tools.len() - TOOLS);
+        }
     }
 
     fn in_flight(&mut self, ts: Option<DateTime<Utc>>) {

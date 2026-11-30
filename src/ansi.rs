@@ -1,26 +1,57 @@
 //! Terminal text with color escapes (as `wezterm cli get-text --escapes` and
 //! `tmux capture-pane -e` print it) turned into styled lines.
 //!
-//! Only SGR (`ESC [ … m`) changes the style. Other escapes (charset selection, OSC hyperlinks
-//! and titles, cursor movement) are dropped.
+//! SGR (`ESC [ … m`) changes the style, and OSC 8 hyperlinks to web pages are kept, with web
+//! links written out in the text. Other escapes (charset selection, titles, cursor movement)
+//! are dropped.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-pub fn lines(text: &str) -> Vec<Line<'static>> {
+use crate::util;
+
+/// A web link in the text: its line, the column it starts at, how wide it is, and where it
+/// goes.
+#[derive(Debug, Clone)]
+pub struct Link {
+    pub line: usize,
+    pub col: usize,
+    pub width: usize,
+    pub url: String,
+}
+
+pub struct Text {
+    pub lines: Vec<Line<'static>>,
+    pub links: Vec<Link>,
+}
+
+pub fn parse(text: &str) -> Text {
     let mut out = Vec::new();
+    let mut links: Vec<Link> = Vec::new();
+    // What each line shows, and how wide it is, for links written out.
+    let mut plains: Vec<String> = Vec::new();
     let mut style = Style::new();
+    // The OSC 8 hyperlink being written, and the column it started at on this line.
+    let mut open: Option<(String, usize)> = None;
     for raw in text.split('\n') {
         let raw = raw.strip_suffix('\r').unwrap_or(raw);
+        let line = out.len();
         let mut spans: Vec<Span<'static>> = Vec::new();
         let mut run = String::new();
+        let mut plain = String::new();
+        let mut col = 0;
         let mut chars = raw.chars().peekable();
         while let Some(c) = chars.next() {
             if c != '\x1b' {
                 if c == '\t' {
                     run.push_str("    ");
+                    plain.push_str("    ");
+                    col += 4;
                 } else if !c.is_control() {
                     run.push(c);
+                    plain.push(c);
+                    col += c.width().unwrap_or(0);
                 }
                 continue;
             }
@@ -45,6 +76,7 @@ pub fn lines(text: &str) -> Vec<Line<'static>> {
                 }
                 // OSC: up to BEL or ESC \.
                 Some(']') => {
+                    let mut payload = String::new();
                     while let Some(p) = chars.next() {
                         if p == '\x07' {
                             break;
@@ -52,6 +84,24 @@ pub fn lines(text: &str) -> Vec<Line<'static>> {
                         if p == '\x1b' {
                             chars.next();
                             break;
+                        }
+                        payload.push(p);
+                    }
+                    // `8;params;uri` opens a hyperlink, `8;;` closes it.
+                    if let Some(rest) = payload.strip_prefix("8;") {
+                        let uri = rest.split_once(';').map_or("", |(_, u)| u);
+                        if let Some((url, start)) = open.take()
+                            && col > start
+                        {
+                            links.push(Link {
+                                line,
+                                col: start,
+                                width: col - start,
+                                url,
+                            });
+                        }
+                        if uri.starts_with("https://") || uri.starts_with("http://") {
+                            open = Some((uri.to_owned(), col));
                         }
                     }
                 }
@@ -65,13 +115,75 @@ pub fn lines(text: &str) -> Vec<Line<'static>> {
         if !run.is_empty() {
             spans.push(Span::styled(run, style));
         }
+        // A hyperlink still open goes on to the next line.
+        if let Some((url, start)) = &mut open {
+            if col > *start {
+                links.push(Link {
+                    line,
+                    col: *start,
+                    width: col - *start,
+                    url: url.clone(),
+                });
+            }
+            *start = 0;
+        }
+        plains.push(plain);
         out.push(Line::from(spans));
+    }
+    // Web links written out, where no hyperlink covers them already. One that runs to the
+    // right edge of a full line went on at the start of the next: the terminal wrapped it.
+    let widest = plains.iter().map(|p| p.width()).max().unwrap_or(0);
+    let covered = |links: &[Link], line: usize, at: usize, width: usize| {
+        links
+            .iter()
+            .any(|l| l.line == line && l.col < at + width && at < l.col + l.width)
+    };
+    for (line, plain) in plains.iter().enumerate() {
+        for r in util::find_urls(plain) {
+            let at = plain[..r.start].width();
+            let width = plain[r.clone()].width();
+            if covered(&links, line, at, width) {
+                continue;
+            }
+            let mut url = plain[r.clone()].to_owned();
+            let mut rest = None;
+            let wrapped = r.end == plain.len() && widest >= 40 && plain.width() == widest;
+            if wrapped && let Some(next) = plains.get(line + 1) {
+                let len = next
+                    .find(|c: char| c.is_whitespace() || "<>\"'`{}|\\^…".contains(c))
+                    .unwrap_or(next.len());
+                let joined = format!("{url}{}", &next[..len]);
+                if let Some(whole) = util::find_urls(&joined).into_iter().next()
+                    && whole.start == 0
+                    && whole.end > url.len()
+                {
+                    rest = Some((line + 1, joined[url.len()..whole.end].width()));
+                    url = joined[whole].to_owned();
+                }
+            }
+            if let Some((next, w)) = rest
+                && !covered(&links, next, 0, w)
+            {
+                links.push(Link {
+                    line: next,
+                    col: 0,
+                    width: w,
+                    url: url.clone(),
+                });
+            }
+            links.push(Link {
+                line,
+                col: at,
+                width,
+                url,
+            });
+        }
     }
     // A trailing newline leaves an empty last line.
     if out.last().is_some_and(|l| l.spans.is_empty()) {
         out.pop();
     }
-    out
+    Text { lines: out, links }
 }
 
 /// Applies one SGR sequence. Parameters are separated by `;`, and the extended colors may use
