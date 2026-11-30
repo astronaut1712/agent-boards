@@ -29,6 +29,7 @@ mod tui;
 mod usage;
 mod util;
 mod view;
+mod web;
 
 use std::io::IsTerminal;
 use std::time::Duration;
@@ -84,6 +85,22 @@ enum Command {
     },
     /// Print the agents as one JSON line per refresh, for other programs (the notch app)
     Stream,
+    /// Serve a read-only web view of the agents and print a QR code to open it from a phone
+    /// (see README: Web view)
+    Serve {
+        /// Port to listen on (0 lets the OS pick); nearby ports are tried if it is taken
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+        /// Address to bind. The default serves the local network; 127.0.0.1 is this machine only
+        #[arg(long, default_value = "0.0.0.0")]
+        bind: std::net::IpAddr,
+        /// Open the page in a browser on this machine
+        #[arg(long)]
+        open: bool,
+        /// Print the link without the QR code
+        #[arg(long)]
+        no_qr: bool,
+    },
     /// Bring the terminal pane (tmux or WezTerm) that hosts an agent to the front
     Focus {
         /// PID of the agent, as shown by `agent-boards list`
@@ -213,6 +230,21 @@ fn main() -> Result<()> {
     match cli.command {
         Some(Command::List { json }) => list(opts, json, cli.sort),
         Some(Command::Stream) => stream(opts, Duration::from_millis(cli.interval.max(200))),
+        Some(Command::Serve {
+            port,
+            bind,
+            open,
+            no_qr,
+        }) => web::serve(
+            opts,
+            web::Serve {
+                bind,
+                port,
+                interval: Duration::from_millis(cli.interval.max(200)),
+                open,
+                no_qr,
+            },
+        ),
         Some(Command::Focus { pid }) => focus(pid),
         Some(Command::New {
             agent,

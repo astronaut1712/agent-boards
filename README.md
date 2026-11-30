@@ -20,6 +20,7 @@ agent CLIs as processes. Besides watching, it can:
 - list your Jira tickets with the folder and agent that fit each, and hand them out by hand
   or with autopilot
 - put the agents in the MacBook notch, with buttons on its notifications (macOS)
+- watch the agents from a phone: `serve` starts a read-only web view and prints a QR code
 
 ## Install
 
@@ -125,6 +126,7 @@ agent-boards                    # live dashboard
 agent-boards list               # print a table once (also used automatically when piped)
 agent-boards list --json        # machine-readable, e.g. for a status bar
 agent-boards stream             # one JSON line per refresh, for other programs (see Notch)
+agent-boards serve              # a read-only web view with a QR code to open it (see Web view)
 agent-boards focus <pid>        # bring the agent's WezTerm or tmux pane to the front
 agent-boards send <pid> "text"  # type a prompt into a waiting agent (see Sending a prompt)
 agent-boards answer <pid>       # the choices of the prompt the agent shows; `answer <pid> 2` picks one
@@ -621,6 +623,33 @@ agent-boards jira --autopilot         # keep watching and assigning, without the
 `--assignee` takes `me` (the default), `unassigned`, `anyone`, or a name or account ID;
 `--status` takes `not done` (the default), `to do`, `in progress`, `done`, `any`, or a status
 name; `--project` takes a key, or `all`.
+
+## Web view
+
+`agent-boards serve` starts a small web server on your local network and prints a QR code.
+Scan it with a phone on the same network (the same Wi-Fi, or a VPN like Tailscale) and it
+shows the running agents, refreshed every couple of seconds, the same way the dashboard and
+the notch do.
+
+```sh
+agent-boards serve                 # on the local network, port 8787
+agent-boards serve --port 9000     # a different port (nearby ports are tried if it is taken)
+agent-boards serve --bind 127.0.0.1   # this machine only (e.g. behind your own tunnel)
+agent-boards serve --open          # also open it in a browser here
+agent-boards serve --no-qr         # just print the link
+```
+
+It serves one self-contained page and one JSON endpoint (`/agents.json`), both behind a
+random token that the QR's link carries. The page is read-only: it shows each agent's status,
+what it is doing, its sub-agents and what the guard flagged, but nothing can be sent or
+changed from it, and it only ever shows the masked snapshot `agent-boards stream` produces
+(credential-looking values are hidden, prompts and replies cut short).
+
+By default it binds every interface so a phone can reach it, so **anyone who can reach this
+machine on that port and has the link can see your agents**. The token in the link is what
+keeps others out, so share the QR only with yourself; the token is new each run. Bind to
+`127.0.0.1` to keep it to this machine, or run it behind a VPN. Stop the server with Ctrl-C.
+It needs no setup and keeps the data in memory only.
 
 ## Notch (macOS)
 

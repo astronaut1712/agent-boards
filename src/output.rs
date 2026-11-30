@@ -109,15 +109,24 @@ fn stream_agent(a: &Agent) -> StreamAgent<'_> {
 
 /// Writes one snapshot as a JSON line and flushes it.
 pub fn write_stream(out: &mut impl Write, snapshot: &Snapshot) -> io::Result<()> {
-    let mut agents: Vec<&Agent> = snapshot.agents.iter().collect();
-    view::sort(&mut agents, Sort::Attention);
-    let line = StreamLine {
-        at: snapshot.taken_at.timestamp(),
-        agents: agents.into_iter().map(stream_agent).collect(),
-    };
-    serde_json::to_writer(&mut *out, &line).map_err(io::Error::other)?;
+    serde_json::to_writer(&mut *out, &stream_line(snapshot)).map_err(io::Error::other)?;
     writeln!(out)?;
     out.flush()
+}
+
+/// One snapshot in the stream's shape: the agents in attention order, in the small, stable
+/// form other programs read (the notch app and the web view).
+pub fn stream_json(snapshot: &Snapshot) -> String {
+    serde_json::to_string(&stream_line(snapshot)).unwrap_or_else(|_| "{}".into())
+}
+
+fn stream_line(snapshot: &Snapshot) -> StreamLine<'_> {
+    let mut agents: Vec<&Agent> = snapshot.agents.iter().collect();
+    view::sort(&mut agents, Sort::Attention);
+    StreamLine {
+        at: snapshot.taken_at.timestamp(),
+        agents: agents.into_iter().map(stream_agent).collect(),
+    }
 }
 
 pub fn print_json(snapshot: &Snapshot, sort: Sort) -> Result<()> {
