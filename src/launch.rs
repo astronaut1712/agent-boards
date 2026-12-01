@@ -520,7 +520,12 @@ pub fn spawn(dir: &Path, command: &str) -> Result<Launched> {
             })
         }
         Host::Terminal => {
-            let line = format!("cd {} && {command}", quote(&cwd));
+            // Through `agent-boards run`, so the agent can be read and typed into there too.
+            let wrapped = match std::env::current_exe() {
+                Ok(me) => format!("{} run {command}", quote(&me.to_string_lossy())),
+                Err(_) => command.to_owned(),
+            };
+            let line = format!("cd {} && {wrapped}", quote(&cwd));
             let script = line.replace('\\', "\\\\").replace('"', "\\\"");
             output(Command::new("osascript").args([
                 "-e",

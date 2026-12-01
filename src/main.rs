@@ -21,6 +21,7 @@ mod overview;
 mod preview;
 mod process;
 mod providers;
+mod run;
 mod send;
 mod sprites;
 mod theme;
@@ -114,7 +115,8 @@ enum Command {
         #[arg(long)]
         tunnel: bool,
     },
-    /// Bring the terminal pane (tmux or WezTerm) that hosts an agent to the front
+    /// Bring the terminal pane that hosts an agent to the front (tmux or WezTerm; with
+    /// `agent-boards run`, its terminal app)
     Focus {
         /// PID of the agent, as shown by `agent-boards list`
         pid: u32,
@@ -161,7 +163,20 @@ enum Command {
         #[arg(long)]
         list: bool,
     },
-    /// Type a prompt into a waiting agent's terminal (tmux or WezTerm) and press Enter
+    /// Run an agent so agent-boards can read and type into it in any terminal app (Terminal,
+    /// iTerm2, Ghostty, VS Code...), as in tmux or WezTerm: `agent-boards run claude`
+    Run {
+        /// The command to run, and its arguments
+        #[arg(
+            required = true,
+            num_args = 1..,
+            trailing_var_arg = true,
+            allow_hyphen_values = true
+        )]
+        command: Vec<String>,
+    },
+    /// Type a prompt into a waiting agent's terminal (tmux, WezTerm or `agent-boards run`) and
+    /// press Enter
     Send {
         /// PID of the agent, as shown by `agent-boards list`
         pid: u32,
@@ -281,6 +296,7 @@ fn main() -> Result<()> {
             },
         ),
         Some(Command::Focus { pid }) => focus(pid),
+        Some(Command::Run { command }) => run::run(&command),
         Some(Command::New {
             agent,
             dir,

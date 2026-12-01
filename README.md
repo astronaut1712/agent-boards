@@ -58,7 +58,8 @@ Building needs Rust 1.89 or later. agent-boards is developed and tested on macOS
 features need more:
 
 - sending or answering a prompt, zooming into a tab and jumping to it: the agent has to run
-  in tmux or WezTerm
+  in tmux or WezTerm, or be started with `agent-boards run` in any other terminal (see
+  [Other terminals](#other-terminals))
 - Jira: Node.js 18 or later (for Atlassian's MCP server), or a Jira API token
 - the notch app: the Xcode command line tools (`xcode-select --install`)
 
@@ -132,6 +133,7 @@ agent-boards serve              # a web view with a QR code to open it (see Web 
 agent-boards focus <pid>        # bring the agent's WezTerm or tmux pane to the front
 agent-boards send <pid> "text"  # type a prompt into a waiting agent (see Sending a prompt)
 agent-boards answer <pid>       # the choices of the prompt the agent shows; `answer <pid> 2` picks one
+agent-boards run claude         # run an agent so all of this works in any terminal (see Other terminals)
 agent-boards ask "which agents are free?"   # ask the master (see Asking the master)
 agent-boards guard              # what the guard flagged in the agents' recent work (see Guard)
 agent-boards new codex ~/code/app   # start an agent in a new terminal tab
@@ -290,7 +292,8 @@ tab:
   (`kiro-cli --v3`, say); `ctrl-e` edits it before starting
 
 The tab opens in tmux when agent-boards runs inside tmux, otherwise in WezTerm when it is
-running, otherwise in a new Terminal.app window. From the command line:
+running, otherwise in a new Terminal.app window, where the command runs through
+`agent-boards run` so the agent can be reached there too. From the command line:
 
 ```sh
 agent-boards new claude ~/code/app                  # in a folder (default: the current one)
@@ -305,14 +308,14 @@ as it reads a few times a second (WezTerm's `cli get-text`, tmux's `capture-pane
 switch to the other agents, `p` types a prompt to it, `enter` jumps to the real tab and `esc`
 closes. A click on a web link opens it: one written out in the text (joined again when the
 tab wrapped it), or a hyperlink the agent printed behind a label. Links to files aren't
-opened. It works for agents running in WezTerm or tmux.
+opened. It works for agents running in WezTerm or tmux, or started with `agent-boards run`.
 
 ## Sending a prompt
 
 None of the agent CLIs accept input from outside their own terminal, so agent-boards types it
-for you: it finds the tmux or WezTerm pane that hosts the agent (following the TTYs of the agent
-and its parents, so wrappers such as Kiro's shell integration are handled) and pastes the text
-there, then presses Enter.
+for you: it finds the tmux or WezTerm pane that hosts the agent, or the `agent-boards run`
+that started it (following the TTYs of the agent and its parents, so wrappers such as Kiro's
+shell integration are handled), and pastes the text there, then presses Enter.
 
 ```sh
 agent-boards send 25085 "run the tests again and fix what fails"
@@ -322,8 +325,30 @@ agent-boards send --dry-run 25085 x     # only show which pane would receive it
 In the dashboard, select a card and press `p`, type (or paste) the prompt, and press `enter`.
 Sending is refused while the agent is working or showing its own permission prompt or
 question, because the keystrokes would interrupt it or answer that prompt; `send --force`
-overrides this. Agents running in other terminals (iTerm2, Terminal.app, Ghostty, kitty
-without tmux) can't be reached yet.
+overrides this. Agents running in other terminals (iTerm2, Terminal.app, Ghostty, kitty, VS
+Code…) can be reached when they are started with `agent-boards run`; see the next section.
+
+## Other terminals
+
+tmux and WezTerm let other programs read a pane and type into it; most terminal apps don't.
+`agent-boards run` makes up for that in any of them: it starts the agent on a terminal of its
+own and passes everything through both ways, so the agent looks and works as usual, your
+terminal's scrollback, selection and mouse included. Meanwhile it keeps a copy of the screen,
+so zooming into the tab, the web view's terminal, `send`, `answer`, Jira handoffs and the
+notch's buttons work as they do in tmux.
+
+```sh
+agent-boards run claude                  # instead of `claude`
+agent-boards run codex --full-auto       # the agent's own arguments follow
+alias claude='agent-boards run claude'   # or always, in ~/.zshrc
+agent-boards run "$SHELL"                # a whole tab: every agent started in it
+```
+
+It exits with the agent's exit code. It listens on a socket in a folder only you can open
+(`$TMPDIR/agent-boards` on macOS, `$XDG_RUNTIME_DIR/agent-boards` on Linux) and removes it
+when the agent ends. Jumping to the agent's tab brings its terminal app to the front; which
+tab it is, only the app knows, except in tmux and WezTerm. Agents started before, without
+`agent-boards run`, stay out of reach.
 
 ## Answering a prompt
 
@@ -656,10 +681,10 @@ In any of them:
 - **tap an agent** to open its page: what it is doing now, the session's title, last prompt
   and last reply, model and context, permission modes, its sub-agents, everything the guard
   flagged, its processes and command line. With `--screen`, a second tab shows its terminal
-  live, colors included (WezTerm or tmux). Scroll up and it holds still to be read; "Earlier
-  output" brings in its scrollback, 500 lines at a time up to 3,000, and "Live" (or
-  scrolling back to the bottom) follows the output again. The phone's back button closes
-  the page
+  live, colors included (WezTerm, tmux or `agent-boards run`). Scroll up and it holds still
+  to be read; "Earlier output" brings in its scrollback, 500 lines at a time up to 3,000,
+  and "Live" (or scrolling back to the bottom) follows the output again. The phone's back
+  button closes the page
 - **send a prompt** from that page with `--send`: it is typed into the agent's terminal and
   Enter pressed, as `agent-boards send` does. It waits while the agent is working or
   showing its own prompt (you can type ahead), and with `--screen` the page then shows the
@@ -819,8 +844,9 @@ never taken for the main session of its parent's process.
 
 Watching is read-only: agent-boards reads the process list and the agents' session files,
 and changes neither. The only files it writes are its record of the Jira tickets it handed
-out (`~/.config/agent-boards/assignments.json`) and, when you run `agent-boards guard init`,
-the guard's settings. It types into an agent's terminal only when you
+out (`~/.config/agent-boards/assignments.json`), the guard's settings when you run
+`agent-boards guard init`, and the socket of an `agent-boards run` while its agent runs. It
+types into an agent's terminal only when you
 ask it to (a prompt, an answer to a prompt, a ticket you hand over, a prompt from the master
 you accept, a button in the notch) or when Jira autopilot is on.
 
