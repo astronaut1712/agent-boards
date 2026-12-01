@@ -1,10 +1,11 @@
 //! A small web view of the running agents, for watching them from a phone.
 //!
 //! `agent-boards serve` starts an HTTP server on the local network and prints a QR code; scan
-//! it and a phone shows the same agents the dashboard does, as cards or as a graph, refreshed
-//! every couple of seconds; tap one to see its session. It serves one self-contained page and
-//! a few JSON endpoints. Whoever has the link with its random token gets in, or, once a
-//! password is set (`agent-boards serve password`), whoever signs in with it.
+//! it and a phone shows the same agents the dashboard does, as cards, a board of lanes by
+//! status, an office of desks, a graph or a timeline, refreshed every couple of seconds; tap
+//! one to see its session. It serves one self-contained page and a few JSON endpoints.
+//! Whoever has the link with its random token gets in, or, once a password is set
+//! (`agent-boards serve password`), whoever signs in with it.
 //!
 //! The page only reads, unless the server runs with `--send`: then it can also type a prompt
 //! into an agent that waits for one, as `agent-boards send` does. `--tunnel` makes it

@@ -636,13 +636,23 @@ whose face follows its status (busy at work, wide-eyed when it needs you, asleep
 The smiley button at the top picks the set: **Bots** (the default), **Blobs**, **Critters**
 (a fox for Claude Code, a cat for Codex, Kiro's ghost, a bunny for Gemini, an owl for
 Antigravity, a bear for the others) or the dashboard's **Pixel** mascots; the browser
-remembers the choice. The page shows:
+remembers the choice. The buttons at the top lay the agents out five ways, and the browser
+remembers that too:
 
 - **cards**: each agent with its status, what it is doing (the tool and its argument, or
   thinking), its sub-agents, branch, model, context use and what the guard flagged
+- **board**: a lane for each status (needs you, working, waiting, idle, and failed or
+  running when an agent is in them), each agent a tile in its lane
+- **office**: each agent at its desk behind a laptop whose light is its status, with a
+  speech bubble saying what it is on, the question it asks or the error it hit
 - **graph**: each kind of agent is a hub with its sessions branching off it; a branch carries
   moving traffic while its session works, sub-agents are listed under their session, and
   dotted lines join agents that started one another or work in the same folder
+- **timeline**: how long each agent has run and how long it has been in its status, on a
+  scale from now back to the oldest, with a mark wherever the guard flagged something
+
+In any of them:
+
 - **tap an agent** to open its page: what it is doing now, the session's title, last prompt
   and last reply, model and context, permission modes, its sub-agents, everything the guard
   flagged, its processes and command line. With `--screen`, a second tab shows its terminal
