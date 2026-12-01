@@ -31,6 +31,11 @@ impl Rgb {
             .round() as u8;
         Rgb(l, l, l)
     }
+
+    /// `#rrggbb`, for the web view.
+    pub fn hex(self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
+    }
 }
 
 pub const BG: Rgb = Rgb(11, 13, 19);

@@ -2,21 +2,92 @@
 //! so a sprite moves in half-cell steps. Full mascots are 8×7 pixels (8 columns × 4 rows with
 //! one pixel to bob); minis are 6×5 pixels (6 columns × 3 rows).
 
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use serde::{Deserialize, Serialize};
 
 use crate::model::AgentKind;
-use crate::theme::Rgb;
+use crate::theme::{self, Rgb};
 
 pub const WIDTH: u16 = 8;
 
+/// A set of mascots to draw the agents with; `a` in the dashboard goes to the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Set {
+    /// Claude Code's critter, Kiro's ghost, Gemini's sparkle, a terminal for Codex, a rocket for
+    /// Antigravity, a robot for the others.
+    #[default]
+    Classic,
+    /// A robot with a screen for a face, in each agent's color.
+    Bots,
+    /// A jelly slime in each agent's color.
+    Blobs,
+    /// An animal for each agent: a fox for Claude Code, a cat for Codex, a ghost for Kiro, a
+    /// bunny for Gemini, an owl for Antigravity, a bear for the others.
+    Critters,
+}
+
+impl Set {
+    const ALL: [Set; 4] = [Set::Classic, Set::Bots, Set::Blobs, Set::Critters];
+
+    pub fn next(self) -> Set {
+        Set::ALL[(self as usize + 1) % Set::ALL.len()]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Set::Classic => "classic",
+            Set::Bots => "bots",
+            Set::Blobs => "blobs",
+            Set::Critters => "critters",
+        }
+    }
+}
+
+static SET: AtomicU8 = AtomicU8::new(0);
+
+/// The set the dashboard draws with.
+pub fn set() -> Set {
+    Set::ALL[usize::from(SET.load(Ordering::Relaxed)) % Set::ALL.len()]
+}
+
+pub fn use_set(set: Set) {
+    SET.store(set as u8, Ordering::Relaxed);
+}
+
+/// The agent's color darkened and lightened, for the `D` and `L` pixel codes.
+fn shade(accent: Rgb, code: char) -> Rgb {
+    match code {
+        'D' => accent.mix(theme::INK, 0.4),
+        _ => accent.mix(theme::WHITE, 0.55),
+    }
+}
+
+/// A sprite as plain data, to draw it outside the terminal (the web view).
+#[derive(Serialize)]
+pub struct Art {
+    /// Each frame's rows of pixel codes, as in `Sprite::frames`.
+    pub frames: Vec<Vec<&'static str>>,
+    /// The color of each pixel code, `#rrggbb`; codes without one are transparent.
+    pub colors: BTreeMap<String, String>,
+    /// Eye color when the eyes are closed.
+    pub lid: String,
+    /// The frame shown at rest; the frames before it are the moving ones.
+    pub rest: usize,
+}
+
 pub struct Sprite {
     /// Animation frames, all the same size. `.` is transparent, `e` marks eyes, `A` takes the
-    /// agent color.
+    /// agent color, `D` and `L` a darker and a lighter shade of it; other codes come from the
+    /// palette.
     frames: &'static [&'static [&'static str]],
     palette: &'static [(char, Rgb)],
-    /// Eye color when the eyes are closed.
-    lid: Rgb,
+    /// The code eyes take when they are closed.
+    lid: char,
     /// Frame shown when the mascot is at rest.
     rest: usize,
 }
@@ -44,6 +115,43 @@ impl Sprite {
         self.rest
     }
 
+    /// The sprite as data, with `A` in `accent`.
+    pub fn art(&self, accent: Rgb) -> Art {
+        let mut colors: BTreeMap<String, String> = self
+            .palette
+            .iter()
+            .map(|(code, rgb)| (code.to_string(), rgb.hex()))
+            .collect();
+        for code in ['A', 'D', 'L'] {
+            if let Some(rgb) = self.paint(code, accent) {
+                colors.insert(code.to_string(), rgb.hex());
+            }
+        }
+        Art {
+            frames: self.frames.iter().map(|f| f.to_vec()).collect(),
+            colors,
+            lid: self
+                .paint(self.lid, accent)
+                .map(Rgb::hex)
+                .unwrap_or_default(),
+            rest: self.rest,
+        }
+    }
+
+    /// The color of a pixel code; `None` is transparent.
+    fn paint(&self, code: char, accent: Rgb) -> Option<Rgb> {
+        match code {
+            '.' => None,
+            'A' => Some(accent),
+            'D' | 'L' => Some(shade(accent, code)),
+            c => self
+                .palette
+                .iter()
+                .find(|(k, _)| *k == c)
+                .map(|(_, rgb)| *rgb),
+        }
+    }
+
     /// Width in columns.
     pub fn width(&self) -> u16 {
         self.frames[0].first().map_or(0, |r| r.len() as u16)
@@ -57,16 +165,12 @@ impl Sprite {
     fn pixel(&self, frame: usize, x: usize, y: usize, pose: &Pose) -> Option<Rgb> {
         let row = self.frames[frame % self.frames.len()].get(y)?;
         let ch = row.as_bytes().get(x).copied()? as char;
-        let color = match ch {
-            '.' => return None,
-            'A' => pose.accent,
-            'e' if pose.eyes_closed => self.lid,
-            c => self
-                .palette
-                .iter()
-                .find(|(k, _)| *k == c)
-                .map(|(_, rgb)| *rgb)?,
+        let code = if ch == 'e' && pose.eyes_closed {
+            self.lid
+        } else {
+            ch
         };
+        let color = self.paint(code, pose.accent)?;
         let color = match pose.tint {
             Some((tint, amount)) => color.mix(tint, amount),
             None => color,
@@ -108,26 +212,61 @@ impl Sprite {
     }
 }
 
+/// The agent's mascot in the dashboard's set.
 pub fn for_kind(kind: AgentKind) -> &'static Sprite {
-    match kind {
-        AgentKind::Claude => &CLAUDE,
-        AgentKind::Codex => &CODEX,
-        AgentKind::Kiro => &KIRO,
-        AgentKind::Gemini => &GEMINI,
-        AgentKind::Antigravity => &ROCKET,
-        _ => &ROBOT,
-    }
+    full(set(), kind)
 }
 
 /// 6×5-pixel versions (6 columns × 3 rows), one per session in the graph.
 pub fn mini_for_kind(kind: AgentKind) -> &'static Sprite {
-    match kind {
-        AgentKind::Claude => &MINI_CLAUDE,
-        AgentKind::Codex => &MINI_CODEX,
-        AgentKind::Kiro => &MINI_KIRO,
-        AgentKind::Gemini => &MINI_GEMINI,
-        AgentKind::Antigravity => &MINI_ROCKET,
-        _ => &MINI_ROBOT,
+    mini(set(), kind)
+}
+
+/// The agent's mascot in `set`.
+pub fn full(set: Set, kind: AgentKind) -> &'static Sprite {
+    match set {
+        Set::Classic => match kind {
+            AgentKind::Claude => &CLAUDE,
+            AgentKind::Codex => &CODEX,
+            AgentKind::Kiro => &KIRO,
+            AgentKind::Gemini => &GEMINI,
+            AgentKind::Antigravity => &ROCKET,
+            _ => &ROBOT,
+        },
+        Set::Bots => &BOT,
+        Set::Blobs => &BLOB,
+        Set::Critters => match kind {
+            AgentKind::Claude => &FOX,
+            AgentKind::Codex => &CAT,
+            AgentKind::Kiro => &GHOST,
+            AgentKind::Gemini => &BUNNY,
+            AgentKind::Antigravity => &OWL,
+            _ => &BEAR,
+        },
+    }
+}
+
+/// The agent's mini mascot in `set`.
+pub fn mini(set: Set, kind: AgentKind) -> &'static Sprite {
+    match set {
+        Set::Classic => match kind {
+            AgentKind::Claude => &MINI_CLAUDE,
+            AgentKind::Codex => &MINI_CODEX,
+            AgentKind::Kiro => &MINI_KIRO,
+            AgentKind::Gemini => &MINI_GEMINI,
+            AgentKind::Antigravity => &MINI_ROCKET,
+            _ => &MINI_ROBOT,
+        },
+        Set::Bots => &MINI_BOT,
+        Set::Blobs => &MINI_BLOB,
+        Set::Critters => match kind {
+            AgentKind::Claude => &MINI_FOX,
+            AgentKind::Codex => &MINI_CAT,
+            AgentKind::Kiro => &MINI_GHOST,
+            AgentKind::Gemini => &MINI_BUNNY,
+            AgentKind::Antigravity => &MINI_OWL,
+            _ => &MINI_BEAR,
+        },
     }
 }
 
@@ -202,8 +341,12 @@ static CLAUDE: Sprite = Sprite {
             "........", ".oooooo.", ".oeooeo.", "oooooooo", ".oooooo.", ".o.oo.o.", "........",
         ],
     ],
-    palette: &[('o', Rgb(217, 119, 87)), ('e', Rgb(38, 18, 12))],
-    lid: Rgb(168, 84, 60),
+    palette: &[
+        ('o', Rgb(217, 119, 87)),
+        ('e', Rgb(38, 18, 12)),
+        ('z', Rgb(168, 84, 60)),
+    ],
+    lid: 'z',
     rest: 0,
 };
 
@@ -217,8 +360,12 @@ static KIRO: Sprite = Sprite {
             "..oooo..", ".oooooo.", "ooeooeoo", "oooooooo", "oooooooo", "oooooooo", ".oo.oo.o",
         ],
     ],
-    palette: &[('o', Rgb(226, 218, 255)), ('e', Rgb(76, 29, 149))],
-    lid: Rgb(180, 160, 245),
+    palette: &[
+        ('o', Rgb(226, 218, 255)),
+        ('e', Rgb(76, 29, 149)),
+        ('z', Rgb(180, 160, 245)),
+    ],
+    lid: 'z',
     rest: 0,
 };
 
@@ -238,7 +385,7 @@ static GEMINI: Sprite = Sprite {
         ('r', Rgb(202, 102, 115)),
         ('e', Rgb(18, 20, 40)),
     ],
-    lid: Rgb(145, 119, 199),
+    lid: 'p',
     rest: 0,
 };
 
@@ -258,7 +405,7 @@ static CODEX: Sprite = Sprite {
         ('g', Rgb(45, 212, 191)),
         ('c', Rgb(226, 232, 240)),
     ],
-    lid: Rgb(15, 23, 42),
+    lid: 's',
     rest: 0,
 };
 
@@ -282,7 +429,7 @@ static ROCKET: Sprite = Sprite {
         ('f', Rgb(249, 115, 22)),
         ('y', Rgb(250, 204, 21)),
     ],
-    lid: Rgb(241, 245, 249),
+    lid: 'w',
     rest: 2,
 };
 
@@ -300,7 +447,235 @@ static ROBOT: Sprite = Sprite {
         ('y', Rgb(253, 224, 71)),
         ('m', Rgb(30, 34, 46)),
         ('e', Rgb(15, 17, 25)),
+        ('z', Rgb(70, 76, 92)),
     ],
-    lid: Rgb(70, 76, 92),
+    lid: 'z',
+    rest: 0,
+};
+
+/// Dark eyes and noses on the drawn sets.
+const INK: Rgb = Rgb(27, 31, 42);
+
+/// Bots: a robot whose antenna light blinks and whose mouth moves while it works.
+static BOT: Sprite = Sprite {
+    frames: &[
+        &[
+            "...yy...", "...DD...", ".AAAAAA.", "DAesseAD", "DAsnnsAD", ".AAAAAA.", "..DLLD..",
+        ],
+        &[
+            "...LL...", "...DD...", ".AAAAAA.", "DAesseAD", "DAssssAD", ".AAAAAA.", "..DLLD..",
+        ],
+    ],
+    palette: &[
+        ('y', Rgb(253, 224, 71)),
+        ('s', Rgb(16, 20, 31)),
+        ('e', Rgb(186, 245, 255)),
+        ('n', Rgb(186, 245, 255)),
+    ],
+    lid: 's',
+    rest: 0,
+};
+
+static MINI_BOT: Sprite = Sprite {
+    frames: &[
+        &["..yy..", ".AAAA.", "AesseA", "AsnnsA", ".AAAA."],
+        &["..LL..", ".AAAA.", "AesseA", "AssssA", ".AAAA."],
+    ],
+    palette: BOT.palette,
+    lid: BOT.lid,
+    rest: 0,
+};
+
+/// Blobs: a jelly slime with a shine and rosy cheeks that squashes as it bounces.
+static BLOB: Sprite = Sprite {
+    frames: &[
+        &[
+            "..AAAA..", ".ALAAAA.", "ALAAAAAA", "AAeAAeAA", "AcAmmAcA", "AAAAAAAA", "DDDDDDDD",
+        ],
+        &[
+            "........", "..AAAA..", ".ALAAAA.", "AAeAAeAA", "AcAmmAcA", "AAAAAAAA", "DDDDDDDD",
+        ],
+    ],
+    palette: &[('e', INK), ('m', INK), ('c', Rgb(251, 113, 133))],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_BLOB: Sprite = Sprite {
+    frames: &[
+        &[".AAAA.", "ALAAAA", "AeAAeA", "AcmmcA", "DDDDDD"],
+        &["......", ".ALAA.", "AeAAeA", "AcmmcA", "DDDDDD"],
+    ],
+    palette: BLOB.palette,
+    lid: BLOB.lid,
+    rest: 0,
+};
+
+/// Critters, for Claude Code: a fox with a white muzzle, chewing as it works.
+static FOX: Sprite = Sprite {
+    frames: &[
+        &[
+            "D......D", "AD....DA", "AAAAAAAA", "AAeAAeAA", "wAAAAAAw", ".wwnnww.", "..wwww..",
+        ],
+        &[
+            "D......D", "AD....DA", "AAAAAAAA", "AAeAAeAA", "wAAAAAAw", ".wwnnww.", "..wDDw..",
+        ],
+    ],
+    palette: &[('e', INK), ('n', INK), ('w', Rgb(255, 247, 239))],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_FOX: Sprite = Sprite {
+    frames: &[
+        &["D....D", "AAAAAA", "AeAAeA", "wwnnww", ".wwww."],
+        &["D....D", "AAAAAA", "AeAAeA", "wwnnww", ".wDDw."],
+    ],
+    palette: FOX.palette,
+    lid: FOX.lid,
+    rest: 0,
+};
+
+/// Critters, for Codex: a cat with pink ears and whiskers, kneading as it works.
+static CAT: Sprite = Sprite {
+    frames: &[
+        &[
+            "A......A", "Ap....pA", "AAAAAAAA", "AAeAAeAA", "gAAppAAg", ".AAAAAA.", ".D....D.",
+        ],
+        &[
+            "A......A", "Ap....pA", "AAAAAAAA", "AAeAAeAA", "gAAppAAg", ".AAAAAA.", "..D..D..",
+        ],
+    ],
+    palette: &[
+        ('e', INK),
+        ('p', Rgb(253, 164, 175)),
+        ('g', Rgb(148, 163, 184)),
+    ],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_CAT: Sprite = Sprite {
+    frames: &[
+        &["A....A", "AAAAAA", "AeAAeA", "gAppAg", ".AAAA."],
+        &["A....A", "AAAAAA", "AeAAeA", "AAppAA", ".AAAA."],
+    ],
+    palette: CAT.palette,
+    lid: CAT.lid,
+    rest: 0,
+};
+
+/// Critters, for Kiro: a rosy-cheeked ghost, its hem waving.
+static GHOST: Sprite = Sprite {
+    frames: &[
+        &[
+            "..oooo..", ".oooooo.", "ooeooeoo", "ocommoco", "oooooooo", "oooooooo", "oo.oo.oo",
+        ],
+        &[
+            "..oooo..", ".oooooo.", "ooeooeoo", "ocommoco", "oooooooo", "oooooooo", ".oo.oo.o",
+        ],
+    ],
+    palette: &[
+        ('o', Rgb(238, 233, 255)),
+        ('e', Rgb(76, 29, 149)),
+        ('m', Rgb(76, 29, 149)),
+        ('c', Rgb(249, 168, 212)),
+        ('z', Rgb(196, 181, 253)),
+    ],
+    lid: 'z',
+    rest: 0,
+};
+
+static MINI_GHOST: Sprite = Sprite {
+    frames: &[
+        &[".oooo.", "oeooeo", "ocmmco", "oooooo", "o.oo.o"],
+        &[".oooo.", "oeooeo", "ocmmco", "oooooo", ".o..o."],
+    ],
+    palette: GHOST.palette,
+    lid: GHOST.lid,
+    rest: 0,
+};
+
+/// Critters, for Gemini: a bunny with a pink nose, wiggling its ears as it works.
+static BUNNY: Sprite = Sprite {
+    frames: &[
+        &[
+            ".AA..AA.", ".Ap..pA.", ".AAAAAA.", "AAeAAeAA", "AAAnnAAA", "AAwwwwAA", ".AAAAAA.",
+        ],
+        &[
+            "AA....AA", ".Ap..pA.", ".AAAAAA.", "AAeAAeAA", "AAAnnAAA", "AAwwwwAA", ".AAAAAA.",
+        ],
+    ],
+    palette: &[
+        ('e', INK),
+        ('p', Rgb(253, 164, 175)),
+        ('n', Rgb(251, 113, 133)),
+        ('w', Rgb(255, 255, 255)),
+    ],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_BUNNY: Sprite = Sprite {
+    frames: &[
+        &[".A..A.", ".AAAA.", "AeAAeA", "AAnnAA", ".AwwA."],
+        &["A....A", ".AAAA.", "AeAAeA", "AAnnAA", ".AwwA."],
+    ],
+    palette: BUNNY.palette,
+    lid: BUNNY.lid,
+    rest: 0,
+};
+
+/// Critters, for Antigravity: an owl with big eyes, flapping as it works.
+static OWL: Sprite = Sprite {
+    frames: &[
+        &[
+            "D......D", "DAAAAAAD", "AwwAAwwA", "AweAAewA", "AAAyyAAA", ".ALLLLA.", "..y..y..",
+        ],
+        &[
+            "D......D", "DAAAAAAD", "AwwAAwwA", "AweAAewA", "DAAyyAAD", ".ALLLLA.", ".y....y.",
+        ],
+    ],
+    palette: &[
+        ('e', INK),
+        ('w', Rgb(255, 255, 255)),
+        ('y', Rgb(245, 158, 11)),
+    ],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_OWL: Sprite = Sprite {
+    frames: &[
+        &["D....D", "AAAAAA", "weAAew", "AAyyAA", ".ALLA."],
+        &["D....D", "AAAAAA", "weAAew", "AAyyAA", "DALLAD"],
+    ],
+    palette: OWL.palette,
+    lid: OWL.lid,
+    rest: 0,
+};
+
+/// Critters, for every other agent: a bear in the agent's color, padding along as it works.
+static BEAR: Sprite = Sprite {
+    frames: &[
+        &[
+            ".AA..AA.", "AAAAAAAA", "AAeAAeAA", "AALLLLAA", "AALnnLAA", ".AAAAAA.", ".D....D.",
+        ],
+        &[
+            ".AA..AA.", "AAAAAAAA", "AAeAAeAA", "AALLLLAA", "AALnnLAA", ".AAAAAA.", "..D..D..",
+        ],
+    ],
+    palette: &[('e', INK), ('n', INK)],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_BEAR: Sprite = Sprite {
+    frames: &[
+        &["AA..AA", "AAAAAA", "AeAAeA", "ALnnLA", ".AAAA."],
+        &[".A..A.", "AAAAAA", "AeAAeA", "ALnnLA", ".AAAA."],
+    ],
+    palette: BEAR.palette,
+    lid: BEAR.lid,
     rest: 0,
 };

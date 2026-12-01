@@ -20,7 +20,9 @@ agent CLIs as processes. Besides watching, it can:
 - list your Jira tickets with the folder and agent that fit each, and hand them out by hand
   or with autopilot
 - put the agents in the MacBook notch, with buttons on its notifications (macOS)
-- watch the agents from a phone: `serve` starts a read-only web view and prints a QR code
+- watch the agents from a phone: `serve` starts a web view, as cards or a graph, with each
+  agent's session a tap away, and prints a QR code to open it; with a password it can also
+  send prompts and be reached from the internet through a tunnel
 
 ## Install
 
@@ -126,7 +128,7 @@ agent-boards                    # live dashboard
 agent-boards list               # print a table once (also used automatically when piped)
 agent-boards list --json        # machine-readable, e.g. for a status bar
 agent-boards stream             # one JSON line per refresh, for other programs (see Notch)
-agent-boards serve              # a read-only web view with a QR code to open it (see Web view)
+agent-boards serve              # a web view with a QR code to open it (see Web view)
 agent-boards focus <pid>        # bring the agent's WezTerm or tmux pane to the front
 agent-boards send <pid> "text"  # type a prompt into a waiting agent (see Sending a prompt)
 agent-boards answer <pid>       # the choices of the prompt the agent shows; `answer <pid> 2` picks one
@@ -143,7 +145,8 @@ agent-boards -i 1000            # refresh every second (default: 1500 ms)
 Dashboard keys: arrows or `h/j/k/l` move between agents, `p` types a prompt for the selected
 agent, `m` asks the master, `!` lists what the guard flagged, `z` (or space) zooms into the
 agent's tab, `n` starts a new agent, `t` opens Jira, `v` (or `tab`) cycles board → graph →
-table, `enter` toggles the details pane, `s` cycles the sort, `f` cycles the agent filter, `r`
+table, `enter` toggles the details pane, `s` cycles the sort, `f` cycles the agent filter, `a`
+switches the mascots (classic, bots, blobs or critters, remembered for next time), `r`
 refreshes now, `q` quits. The Jira view has keys of its own, listed in its footer (see
 [Jira](#jira-suggesting-and-assigning-tickets)).
 
@@ -628,28 +631,77 @@ name; `--project` takes a key, or `all`.
 
 `agent-boards serve` starts a small web server on your local network and prints a QR code.
 Scan it with a phone on the same network (the same Wi-Fi, or a VPN like Tailscale) and it
-shows the running agents, refreshed every couple of seconds, the same way the dashboard and
-the notch do.
+shows the running agents, refreshed every couple of seconds, each with an animated avatar
+whose face follows its status (busy at work, wide-eyed when it needs you, asleep when idle).
+The smiley button at the top picks the set: **Bots** (the default), **Blobs**, **Critters**
+(a fox for Claude Code, a cat for Codex, Kiro's ghost, a bunny for Gemini, an owl for
+Antigravity, a bear for the others) or the dashboard's **Pixel** mascots; the browser
+remembers the choice. The page shows:
+
+- **cards**: each agent with its status, what it is doing (the tool and its argument, or
+  thinking), its sub-agents, branch, model, context use and what the guard flagged
+- **graph**: each kind of agent is a hub with its sessions branching off it; a branch carries
+  moving traffic while its session works, sub-agents are listed under their session, and
+  dotted lines join agents that started one another or work in the same folder
+- **tap an agent** to open its page: what it is doing now, the session's title, last prompt
+  and last reply, model and context, permission modes, its sub-agents, everything the guard
+  flagged, its processes and command line. With `--screen`, a second tab shows its terminal
+  live, colors included (WezTerm or tmux). The phone's back button closes the page
+- **send a prompt** from that page with `--send`: it is typed into the agent's terminal and
+  Enter pressed, as `agent-boards send` does. It waits while the agent is working or
+  showing its own prompt (you can type ahead), and with `--screen` the page then shows the
+  terminal so you see the agent take it
 
 ```sh
 agent-boards serve                 # on the local network, port 8787
 agent-boards serve --port 9000     # a different port (nearby ports are tried if it is taken)
-agent-boards serve --bind 127.0.0.1   # this machine only (e.g. behind your own tunnel)
+agent-boards serve --bind 127.0.0.1   # this machine only
+agent-boards serve --screen        # also show each agent's terminal on its page
 agent-boards serve --open          # also open it in a browser here
 agent-boards serve --no-qr         # just print the link
+
+agent-boards serve password        # set the password the page asks for (--clear removes it)
+agent-boards serve --send          # let the page send prompts (needs the password)
+agent-boards serve --tunnel        # also from the internet (needs the password)
+agent-boards serve --tunnel --send --screen   # all of it, from anywhere
 ```
 
-It serves one self-contained page and one JSON endpoint (`/agents.json`), both behind a
-random token that the QR's link carries. The page is read-only: it shows each agent's status,
-what it is doing, its sub-agents and what the guard flagged, but nothing can be sent or
-changed from it, and it only ever shows the masked snapshot `agent-boards stream` produces
-(credential-looking values are hidden, prompts and replies cut short).
+### Password
+
+Without a password, the QR's link carries a random token, new each run, and whoever has the
+link gets in. `agent-boards serve password` asks for a password (10 characters or more, not
+shown as you type) and keeps only a salted PBKDF2-SHA256 hash of it, in
+`~/.config/agent-boards/web.json`, readable by you only. From the server's next start the
+page asks for it, and the link has no token. Signing in lasts 7 days, until you sign out (the
+button at the top right), or until the server stops. After 5 wrong passwords in 10 minutes,
+signing in is refused for a while, whoever tries. `--send` and `--tunnel` need the password,
+so that a link seen on your screen isn't enough to type into your agents.
+
+### From the internet
+
+`--tunnel` opens a Cloudflare quick tunnel with `cloudflared` (`brew install cloudflared`; no
+account needed), then prints its `https://….trycloudflare.com` address and a QR code for it.
+The address is new each run, so scan the QR before you leave. The server then listens on
+`127.0.0.1` only, and the tunnel stops with it. Over the tunnel the cookie is HTTPS-only, and
+the page asks for updates every 4 seconds instead of 2, to spare a phone's mobile data. Keep
+in mind that Cloudflare carries the traffic and can see it, and that quick tunnels are meant
+for this kind of personal use, not for running a service.
+
+### What it shows, and who can reach it
+
+It serves one self-contained page and a few JSON endpoints (`/agents.json` is the stream's
+shape; the page reads `/api/...`). What it shows is masked the way the dashboard masks it:
+credential-looking values are hidden in every line, including links' addresses, and a prompt
+or reply is cut after 6,000 characters. The terminal view is off unless you pass `--screen`,
+because a terminal can show things the masking misses (a file printed in full, say). It
+shows, and types into, only the agents in the list. Prompts sent from the page are logged by
+length and agent, never their text.
 
 By default it binds every interface so a phone can reach it, so **anyone who can reach this
-machine on that port and has the link can see your agents**. The token in the link is what
-keeps others out, so share the QR only with yourself; the token is new each run. Bind to
-`127.0.0.1` to keep it to this machine, or run it behind a VPN. Stop the server with Ctrl-C.
-It needs no setup and keeps the data in memory only.
+machine on that port can try to get in**: with the link's token, or the password. Share the
+QR only with yourself; a page left open from an earlier run says it is out of date. Bind to
+`127.0.0.1` to keep it to this machine. Stop the server with Ctrl-C. It keeps the data in
+memory only.
 
 ## Notch (macOS)
 

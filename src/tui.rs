@@ -26,12 +26,14 @@ use crate::dispatch;
 use crate::filters;
 use crate::graph::{self, Pick};
 use crate::guard::Level;
+use crate::jira;
 use crate::launch;
 use crate::model::{Agent, AgentKind, Status};
 use crate::newagent;
 use crate::overview;
 use crate::preview;
 use crate::send;
+use crate::sprites;
 use crate::theme::{self, Rgb};
 use crate::tickets;
 use crate::usage::Usage;
@@ -56,8 +58,39 @@ const HISTORY_MAX: usize = 4000;
 const EVENTS: usize = 200;
 const TOAST: StdDuration = StdDuration::from_secs(5);
 
+/// What the dashboard remembers between runs, in `~/.config/agent-boards/dashboard.json`.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Remembered {
+    mascots: sprites::Set,
+}
+
+impl Remembered {
+    fn path() -> std::path::PathBuf {
+        jira::config_dir().join("dashboard.json")
+    }
+
+    /// The file, or the defaults when there is none or it can't be read.
+    fn load() -> Self {
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self) -> Result<()> {
+        let path = Self::path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(self)? + "\n")?;
+        Ok(())
+    }
+}
+
 pub fn run(opts: Options, interval: StdDuration, sort: Sort) -> Result<()> {
     theme::init();
+    sprites::use_set(Remembered::load().mascots);
     let (snap_tx, snap_rx) = mpsc::channel::<Snapshot>();
     let (wake_tx, wake_rx) = mpsc::channel::<()>();
     let worker_opts = opts.clone();
@@ -486,8 +519,22 @@ impl App {
                     let _ = wake.send(());
                     self.usage.invalidate();
                 }
+                KeyCode::Char('a') => self.next_mascots(),
                 _ => {}
             }
+        }
+    }
+
+    /// `a`: draws the agents with the next set of mascots, and remembers it.
+    fn next_mascots(&mut self) {
+        let set = sprites::set().next();
+        sprites::use_set(set);
+        match (Remembered { mascots: set }).save() {
+            Ok(()) => self.notify(format!("mascots: {}", set.label()), false),
+            Err(e) => self.notify(
+                format!("mascots: {}, but couldn't remember it: {e:#}", set.label()),
+                true,
+            ),
         }
     }
 
@@ -1901,6 +1948,8 @@ impl App {
             text(&format!("sort: {}", self.sort.label())),
             key("f"),
             text(&format!("filter: {filter}")),
+            key("a"),
+            text(&format!("mascots: {}", sprites::set().label())),
             key("r"),
             text("refresh"),
         ];

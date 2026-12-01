@@ -21,8 +21,9 @@ struct StreamLine<'a> {
     agents: Vec<StreamAgent<'a>>,
 }
 
+/// One agent in the stream's shape. The web view adds to it.
 #[derive(Serialize)]
-struct StreamAgent<'a> {
+pub(crate) struct StreamAgent<'a> {
     pid: u32,
     kind: AgentKind,
     name: &'static str,
@@ -56,7 +57,7 @@ struct StreamFinding<'a> {
     count: u32,
 }
 
-fn stream_agent(a: &Agent) -> StreamAgent<'_> {
+pub(crate) fn stream_agent(a: &Agent) -> StreamAgent<'_> {
     let line = |s: &str| util::one_line(s, 160);
     let doing = view::doing(a);
     let (kind, tool, tool_kind, what) = match &doing {

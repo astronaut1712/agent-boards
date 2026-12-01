@@ -85,21 +85,34 @@ enum Command {
     },
     /// Print the agents as one JSON line per refresh, for other programs (the notch app)
     Stream,
-    /// Serve a read-only web view of the agents and print a QR code to open it from a phone
-    /// (see README: Web view)
+    /// Serve a web view of the agents and print a QR code to open it from a phone (see README:
+    /// Web view)
     Serve {
+        #[command(subcommand)]
+        action: Option<ServeAction>,
         /// Port to listen on (0 lets the OS pick); nearby ports are tried if it is taken
         #[arg(long, default_value_t = 8787)]
         port: u16,
-        /// Address to bind. The default serves the local network; 127.0.0.1 is this machine only
-        #[arg(long, default_value = "0.0.0.0")]
-        bind: std::net::IpAddr,
+        /// Address to bind [default: 0.0.0.0, the local network; 127.0.0.1 with --tunnel]
+        #[arg(long)]
+        bind: Option<std::net::IpAddr>,
         /// Open the page in a browser on this machine
         #[arg(long)]
         open: bool,
         /// Print the link without the QR code
         #[arg(long)]
         no_qr: bool,
+        /// Also show each agent's terminal on its page. Off by default: credential-looking
+        /// values are masked, but a terminal can show things the masking misses
+        #[arg(long)]
+        screen: bool,
+        /// Let the page type a prompt into an agent that waits for one. Needs a password
+        #[arg(long)]
+        send: bool,
+        /// Also reach it from the internet, through a Cloudflare quick tunnel (cloudflared, no
+        /// account; a new address each run). Needs a password
+        #[arg(long)]
+        tunnel: bool,
     },
     /// Bring the terminal pane (tmux or WezTerm) that hosts an agent to the front
     Focus {
@@ -207,6 +220,17 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum ServeAction {
+    /// Set the password the page asks for, kept as a hash in ~/.config/agent-boards/web.json.
+    /// --tunnel and --send need one
+    Password {
+        /// Remove it: the page goes back to the link with a token
+        #[arg(long)]
+        clear: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum GuardAction {
     /// Write the settings file (~/.config/agent-boards/guard.json), to edit
     Init {
@@ -231,10 +255,18 @@ fn main() -> Result<()> {
         Some(Command::List { json }) => list(opts, json, cli.sort),
         Some(Command::Stream) => stream(opts, Duration::from_millis(cli.interval.max(200))),
         Some(Command::Serve {
+            action: Some(ServeAction::Password { clear }),
+            ..
+        }) => web::set_password(clear),
+        Some(Command::Serve {
+            action: None,
             port,
             bind,
             open,
             no_qr,
+            screen,
+            send,
+            tunnel,
         }) => web::serve(
             opts,
             web::Serve {
@@ -243,6 +275,9 @@ fn main() -> Result<()> {
                 interval: Duration::from_millis(cli.interval.max(200)),
                 open,
                 no_qr,
+                screen,
+                send,
+                tunnel,
             },
         ),
         Some(Command::Focus { pid }) => focus(pid),
