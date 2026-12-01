@@ -29,9 +29,9 @@ const SCREEN_LINES: usize = 4000;
 /// Sub-agents listed per agent on the cards and the graph; its page lists up to `SUBS_ALL`.
 const SUBS: usize = 6;
 const SUBS_ALL: usize = 40;
-/// The terminal's own colors on the page, for reverse video.
-const TERM_FG: Rgb = theme::TEXT;
-const TERM_BG: Rgb = Rgb(13, 16, 23);
+/// The terminal's own colors on the page (`.term` in page.html), for reverse video.
+const TERM_FG: Rgb = Rgb(238, 240, 245);
+const TERM_BG: Rgb = Rgb(7, 8, 13);
 
 #[derive(Serialize)]
 struct State<'a> {

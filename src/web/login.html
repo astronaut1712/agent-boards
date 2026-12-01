@@ -4,38 +4,43 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#0b0d13">
+<meta name="theme-color" content="#0b0d14">
 <title>Sign in · agent-boards</title>
 <style>
-:root { color-scheme: dark; }
+:root { color-scheme: dark; --ease: cubic-bezier(.22, 1, .36, 1); }
 * { box-sizing: border-box; }
 body {
-  margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px; color: #e4e7ee;
-  font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
-  background:
-    radial-gradient(900px 420px at 0% -8%, rgba(45, 212, 191, .12), transparent 60%),
-    radial-gradient(800px 420px at 100% -10%, rgba(244, 114, 182, .10), transparent 60%),
-    #0b0d13;
+  margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px; color: #eef0f5; background: #0b0d14;
+  font: 15px/20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
 }
-form { width: min(360px, 100%); padding: 30px 24px 22px; border-radius: 22px; text-align: center; background: #131720; border: 1px solid #2c3343; box-shadow: 0 24px 64px rgba(0, 0, 0, .45); }
-.logo { width: 46px; height: 46px; }
-h1 { margin: 10px 0 2px; font-size: 21px; font-weight: 800; background: linear-gradient(90deg, #2dd4bf, #a78bfa 55%, #f472b6); -webkit-background-clip: text; background-clip: text; color: transparent; }
-p { margin: 0 0 20px; font-size: 13.5px; color: #98a0b2; }
-input { width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid #2c3343; outline: none; color: inherit; background: #0d1017; font: inherit; font-size: 16px; }
-input:focus { border-color: #a78bfa; box-shadow: 0 0 0 3px rgba(167, 139, 250, .25); }
-button { width: 100%; margin-top: 12px; padding: 12px; border: 0; border-radius: 12px; cursor: pointer; font: inherit; font-size: 16px; font-weight: 750; color: #0a0c12; background: linear-gradient(90deg, #2dd4bf, #a78bfa); }
+form { width: min(360px, 100%); padding: 32px 24px 24px; border-radius: 16px; text-align: center; background: #11141c; border: 1px solid rgba(238, 240, 245, .08); }
+.logo { display: block; width: 40px; height: 40px; margin: 0 auto; }
+h1 { margin: 16px 0 4px; font-size: 20px; line-height: 28px; font-weight: 600; }
+p { margin: 0 0 24px; font-size: 14px; line-height: 20px; color: #a3a9b8; }
+input {
+  width: 100%; height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid rgba(238, 240, 245, .08); outline: none;
+  color: inherit; background: #1a1e28; font: inherit; font-size: 16px; transition: border-color .15s var(--ease);
+}
+input::placeholder { color: #7a8296; }
+input:focus { border-color: rgba(238, 240, 245, .3); box-shadow: 0 0 0 3px rgba(238, 240, 245, .08); }
+button {
+  width: 100%; height: 44px; margin-top: 12px; border: 0; border-radius: 10px; cursor: pointer; font: inherit; font-weight: 500;
+  color: #0b0d14; background: #eef0f5; transition: transform .15s var(--ease), opacity .15s var(--ease);
+}
+button:active:not(:disabled) { transform: scale(.98); }
+button:focus-visible { outline: 2px solid rgba(238, 240, 245, .6); outline-offset: 2px; }
 button:disabled { opacity: .6; cursor: default; }
-.err { min-height: 20px; margin-top: 12px; font-size: 13.5px; color: #fca5a5; }
+.err { min-height: 20px; margin-top: 12px; font-size: 13px; line-height: 20px; color: #f08a8c; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
 <form id="form">
-  <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
-    <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2dd4bf"/><stop offset=".55" stop-color="#a78bfa"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
-    <path fill="url(#lg)" d="M12 1.5c.9 5.6 4.9 9.6 10.5 10.5-5.6.9-9.6 4.9-10.5 10.5C11.1 16.9 7.1 12.9 1.5 12 7.1 11.1 11.1 7.1 12 1.5z"/>
+  <svg class="logo" viewBox="0 -1 20 20" aria-hidden="true">
+    <path fill="currentColor" fill-rule="evenodd" shape-rendering="crispEdges" d="M8 0h4v2h-1v2h5v2h2v2h2v6h-2v2h-2v2H4v-2H2v-2H0V8h2V6h2V4h5V2H8zM6 8v4h2V8zm6 0v4h2V8z"/>
   </svg>
   <h1>agent-boards</h1>
-  <p>Sign in to see your agents.</p>
+  <p>Sign in to see your agents</p>
   <input type="text" name="username" value="agent-boards" autocomplete="username" hidden>
   <input id="password" type="password" name="password" placeholder="Password" autocomplete="current-password" required autofocus>
   <button id="go" type="submit">Sign in</button>
@@ -48,7 +53,7 @@ button:disabled { opacity: .6; cursor: default; }
   const input = document.getElementById("password");
   const go = document.getElementById("go");
   const err = document.getElementById("err");
-  const sentence = (s) => s.charAt(0).toUpperCase() + s.slice(1) + ".";
+  const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!input.value || go.disabled) return;
@@ -65,10 +70,10 @@ button:disabled { opacity: .6; cursor: default; }
       // Signed in: the same address now shows the agents, the agent in it included.
       if (r.ok) { location.reload(); return; }
       const j = await r.json().catch(() => ({}));
-      err.textContent = j.error ? sentence(j.error) : "Couldn't sign in (HTTP " + r.status + ").";
+      err.textContent = j.error ? cap(j.error) : "Couldn't sign in (HTTP " + r.status + ")";
       input.select();
     } catch (e2) {
-      err.textContent = "Couldn't reach the server.";
+      err.textContent = "Couldn't reach the server";
     }
     go.disabled = false;
     go.textContent = "Sign in";
