@@ -646,7 +646,10 @@ remembers the choice. The page shows:
 - **tap an agent** to open its page: what it is doing now, the session's title, last prompt
   and last reply, model and context, permission modes, its sub-agents, everything the guard
   flagged, its processes and command line. With `--screen`, a second tab shows its terminal
-  live, colors included (WezTerm or tmux). The phone's back button closes the page
+  live, colors included (WezTerm or tmux). Scroll up and it holds still to be read; "Earlier
+  output" brings in its scrollback, 500 lines at a time up to 3,000, and "Live" (or
+  scrolling back to the bottom) follows the output again. The phone's back button closes
+  the page
 - **send a prompt** from that page with `--send`: it is typed into the agent's terminal and
   Enter pressed, as `agent-boards send` does. It waits while the agent is working or
   showing its own prompt (you can type ahead), and with `--screen` the page then shows the

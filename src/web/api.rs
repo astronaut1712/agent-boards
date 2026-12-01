@@ -24,8 +24,8 @@ use crate::view::{self, Sort};
 
 /// A prompt or a reply is cut to this many characters.
 const TEXT_MAX: usize = 6000;
-/// The last this many lines of a terminal are shown.
-const SCREEN_LINES: usize = 300;
+/// A terminal is shown with at most this many lines: its screen and the scrollback asked for.
+const SCREEN_LINES: usize = 4000;
 /// Sub-agents listed per agent on the cards and the graph; its page lists up to `SUBS_ALL`.
 const SUBS: usize = 6;
 const SUBS_ALL: usize = 40;

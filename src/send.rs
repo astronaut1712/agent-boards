@@ -172,21 +172,30 @@ pub fn send(pane: &Pane, text: &str) -> Result<()> {
 
 /// What the pane shows right now, with its color escapes.
 pub fn capture(pane: &Pane) -> Result<String> {
-    grab(pane, true)
+    grab(pane, true, 0)
+}
+
+/// What the pane shows, with up to `history` lines of its scrollback above, with its color
+/// escapes.
+pub fn capture_back(pane: &Pane, history: usize) -> Result<String> {
+    grab(pane, true, history)
 }
 
 /// What the pane shows right now, as plain text.
 pub fn screen(pane: &Pane) -> Result<String> {
-    grab(pane, false)
+    grab(pane, false, 0)
 }
 
-fn grab(pane: &Pane, escapes: bool) -> Result<String> {
+fn grab(pane: &Pane, escapes: bool, history: usize) -> Result<String> {
     let out = match pane {
         Pane::WezTerm(id) => {
             let mut cmd = Command::new("wezterm");
             cmd.args(["cli", "get-text", "--pane-id", &id.to_string()]);
             if escapes {
                 cmd.arg("--escapes");
+            }
+            if history > 0 {
+                cmd.arg(format!("--start-line=-{history}"));
             }
             cmd.output()
         }
@@ -195,6 +204,9 @@ fn grab(pane: &Pane, escapes: bool) -> Result<String> {
             cmd.args(["capture-pane", "-p", "-t", id]);
             if escapes {
                 cmd.arg("-e");
+            }
+            if history > 0 {
+                cmd.args(["-S", &format!("-{history}")]);
             }
             cmd.output()
         }

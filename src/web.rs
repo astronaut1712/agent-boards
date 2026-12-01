@@ -40,6 +40,8 @@ const MAX_BODY: usize = 64 * 1024;
 const MAX_PROMPT: usize = 8000;
 /// A terminal is read at most this often, however many pages watch it.
 const SCREEN_EVERY: Duration = Duration::from_secs(1);
+/// The most scrollback a page can ask for, in lines.
+const MAX_HISTORY: usize = 3000;
 
 /// What the request threads share.
 struct Shared {
@@ -80,6 +82,8 @@ struct Latest {
 struct Screen {
     /// When the agent started: a new agent with a reused pid has a different pane.
     started: i64,
+    /// The lines of scrollback it was read with.
+    history: usize,
     pane: Option<Pane>,
     at: Instant,
     json: String,
@@ -656,7 +660,17 @@ fn agent(req: &Request, rest: &str, shared: &Shared) -> Resp {
             403,
             api::error("the terminal view is off; start the server with --screen"),
         ),
-        (false, "screen") => Resp::json(200, screen(shared, pid, agent.started_at.timestamp())),
+        (false, "screen") => {
+            // How much scrollback above the screen: none unless the page scrolls back.
+            let history = query_value(&req.query, "lines")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(0)
+                .min(MAX_HISTORY);
+            Resp::json(
+                200,
+                screen(shared, pid, agent.started_at.timestamp(), history),
+            )
+        }
         (true, "send") => send_prompt(req, shared, agent),
         (true, _) => Resp::text(405, "nothing to post here"),
         _ => Resp::text(404, "not found"),
@@ -719,19 +733,22 @@ fn send_prompt(req: &Request, shared: &Shared, agent: &Agent) -> Resp {
     Resp::json(200, api::sent(&pane.describe()))
 }
 
-/// What the agent's terminal shows, read again at most once a second whoever asks.
-fn screen(shared: &Shared, pid: u32, started: i64) -> String {
+/// What the agent's terminal shows, with `history` lines of scrollback above, read again at
+/// most once a second whoever asks.
+fn screen(shared: &Shared, pid: u32, started: i64, history: usize) -> String {
     let known = {
         let mut screens = lock(&shared.screens);
         screens.retain(|_, s| s.at.elapsed() < Duration::from_secs(60));
         match screens.get(&pid).filter(|s| s.started == started) {
-            Some(s) if s.at.elapsed() < SCREEN_EVERY => return s.json.clone(),
+            Some(s) if s.history == history && s.at.elapsed() < SCREEN_EVERY => {
+                return s.json.clone();
+            }
             Some(s) => s.pane.clone(),
             None => None,
         }
     };
     // Read the pane where it was last found, else look for it again: panes move and close.
-    let read = |pane: Pane| send::capture(&pane).map(|text| (pane, text));
+    let read = |pane: Pane| send::capture_back(&pane, history).map(|text| (pane, text));
     let result = match known {
         Some(pane) => read(pane).or_else(|_| send::locate(pid).and_then(read)),
         None => send::locate(pid).and_then(read),
@@ -747,12 +764,21 @@ fn screen(shared: &Shared, pid: u32, started: i64) -> String {
         pid,
         Screen {
             started,
+            history,
             pane,
             at: Instant::now(),
             json: json.clone(),
         },
     );
     json
+}
+
+/// The value of `name` in a query string.
+fn query_value<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query.split('&').find_map(|p| {
+        let (k, v) = p.split_once('=')?;
+        (k == name).then_some(v)
+    })
 }
 
 /// The value of `t` in a query string.

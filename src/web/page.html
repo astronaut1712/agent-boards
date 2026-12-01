@@ -376,6 +376,12 @@ button.chip.on { color: var(--text); border-color: var(--violet); }
 .termbar .lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .termbar .err { color: #fca5a5; }
 .termbar .chip { margin-left: auto; }
+.termbar .dot.paused { background: var(--dim); animation: none; }
+.earlier { appearance: none; display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-bottom: 8px; padding: 8px; border-radius: 10px; cursor: pointer; font-size: 12.5px; font-weight: 650; color: var(--soft); background: var(--card); border: 1px dashed var(--border); }
+.earlier:disabled { cursor: default; opacity: .6; }
+.earlier[hidden], .golive[hidden] { display: none; }
+.histnote { margin-bottom: 8px; text-align: center; font-size: 12px; color: var(--dim); }
+.golive { position: sticky; bottom: 10px; z-index: 1; display: flex; align-items: center; gap: 6px; width: fit-content; margin: 10px 0 0 auto; padding: 7px 13px; border: 0; border-radius: 999px; cursor: pointer; font-size: 12.5px; font-weight: 750; color: #0a0c12; background: linear-gradient(90deg, #2dd4bf, #a78bfa); box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
 .term { min-height: 220px; padding: 10px 12px; overflow-x: auto; border-radius: 11px; background: #0d1017; border: 1px solid var(--border); font: 11.5px/1.38 var(--mono); color: var(--text); white-space: pre; tab-size: 4; }
 .term.wrap { white-space: pre-wrap; word-break: break-all; }
 .term .ln { min-height: 1.38em; }
@@ -511,6 +517,8 @@ button.chip.on { color: var(--text); border-color: var(--violet); }
     send: ["M14.25 1.75 7.25 8.75", "M14.25 1.75 9.75 14.25 7.25 8.75 1.75 6.25z"],
     logout: ["M6.25 13.75h-2.5c-.85 0-1.5-.65-1.5-1.5v-8.5c0-.85.65-1.5 1.5-1.5h2.5", "M10.25 11.25 13.5 8l-3.25-3.25", "M13.5 8H6"],
     smile: ["M8 1.75a6.25 6.25 0 1 0 0 12.5 6.25 6.25 0 0 0 0-12.5z", "M5.4 9.4c.6.95 1.5 1.45 2.6 1.45s2-.5 2.6-1.45", "M6 6.3h.01", "M10 6.3h.01"],
+    up: ["M8 13V3.5", "M4 7.25 8 3.25l4 4"],
+    down: ["M8 3v9.5", "M4 8.75l4 4 4-4"],
   };
 
   let SPR = {kinds: {}, status: {}};
@@ -532,7 +540,7 @@ button.chip.on { color: var(--text); border-color: var(--violet); }
       init.headers["content-type"] = "application/json";
       init.body = JSON.stringify(body);
     }
-    return fetch(path + (T ? "?t=" + encodeURIComponent(T) : ""), init);
+    return fetch(path + (T ? (path.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(T) : ""), init);
   }
   const nowS = () => Date.now() / 1000;
   const kindOf = (k) => SPR.kinds[k] || {};
@@ -1318,7 +1326,10 @@ button.chip.on { color: var(--text); border-color: var(--violet); }
   // ---- The agent's panel ----
 
   const P = {pid: null, tab: "session", d: null, dtext: "", stext: "", dtimer: 0, stimer: 0, open: new Set(), pushed: false, wrap: load("ab-wrap") === "1", term: null,
-    drafts: new Map(), sending: false, note: "", noteKind: null, noteTimer: 0};
+    drafts: new Map(), sending: false, note: "", noteKind: null, noteTimer: 0,
+    // The terminal: lines of scrollback asked for, whether it is held still to be read, whether
+    // there is more to ask for, and how many lines it showed last.
+    history: 0, reading: false, more: true, lines: 0};
 
   function route() {
     const m = /^#a(\d+)$/.exec(location.hash);
@@ -1343,7 +1354,7 @@ button.chip.on { color: var(--text); border-color: var(--violet); }
   function openPanel(pid) {
     if (P.pid !== pid) {
       clearTimeout(P.dtimer); clearTimeout(P.stimer);
-      Object.assign(P, {pid, d: null, dtext: "", stext: "", open: new Set(), term: null});
+      Object.assign(P, {pid, d: null, dtext: "", stext: "", open: new Set(), term: null, history: 0, reading: false, more: true, lines: 0});
       $("tab-session").textContent = "";
       $("tab-term").textContent = "";
       $("pbody").scrollTop = 0;
@@ -1379,7 +1390,27 @@ button.chip.on { color: var(--text); border-color: var(--violet); }
     $("tab-session").hidden = t !== "session";
     $("tab-term").hidden = t !== "term";
     clearTimeout(P.stimer);
-    if (t === "term") { P.stext = ""; loadScreen(); }
+    if (t === "term") {
+      // Back on the tab: the end of the output, live.
+      Object.assign(P, {stext: "", reading: false, history: 0, more: true});
+      termState();
+      loadScreen();
+    }
+  }
+
+  // On the terminal tab, scrolling up holds the terminal still to be read; back at the bottom
+  // it follows the output again, with the screen alone.
+  function onScroll() {
+    if (P.tab !== "term" || !P.term) return;
+    const body = $("pbody");
+    const atBottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 24;
+    if (!atBottom && !P.reading) {
+      P.reading = true;
+      clearTimeout(P.stimer);
+      termState();
+    } else if (atBottom && P.reading) {
+      goLive();
+    }
   }
 
   // Text being selected stays put: the panel isn't redrawn under it.
@@ -1575,21 +1606,60 @@ button.chip.on { color: var(--text); border-color: var(--violet); }
 
   // ---- The agent's terminal ----
 
-  async function loadScreen() {
+  // The terminal follows the end of the output while the panel is scrolled to the bottom.
+  // Scrolled up, it holds still to be read, and "Earlier output" brings in more scrollback.
+  const HISTORY_STEP = 500, HISTORY_MAX = 3000;
+
+  async function loadScreen(older) {
     clearTimeout(P.stimer);
     const pid = P.pid;
     if (pid == null || P.tab !== "term" || expired) return;
     if (STATE && !STATE.screen) { termOff(); return; }
+    // Held still while being read; it asks again once scrolled back down.
+    if (P.reading && !older) return;
     try {
-      const r = await api("/api/agents/" + pid + "/screen");
+      const r = await api("/api/agents/" + pid + "/screen" + (P.history ? "?lines=" + P.history : ""));
       if (r.status === 401) { expire(); return; }
       const text = await r.text();
       if (P.pid !== pid || P.tab !== "term") return;
       if (r.status === 403) { termOff(); return; }
       if (r.status === 404) { termNote("This agent isn't running any more."); return; }
-      if (r.ok && text !== P.stext && !selecting()) { P.stext = text; screen(JSON.parse(text)); }
+      if (r.ok && (older || text !== P.stext) && !selecting()) { P.stext = text; screen(JSON.parse(text), older); }
     } catch (e) { /* tried again below */ }
-    if (P.pid === pid && P.tab === "term" && !document.hidden) P.stimer = setTimeout(loadScreen, every(1.5));
+    if (P.pid === pid && P.tab === "term" && !document.hidden && !P.reading) P.stimer = setTimeout(loadScreen, every(1.5));
+  }
+
+  async function earlier() {
+    const t = P.term;
+    if (!t || t.earlier.disabled || P.history >= HISTORY_MAX) return;
+    P.history = Math.min(HISTORY_MAX, P.history + HISTORY_STEP);
+    P.reading = true;
+    termState();
+    t.earlier.disabled = true;
+    t.earlier.lastChild.textContent = "Loading\u2026";
+    await loadScreen(true);
+    t.earlier.disabled = false;
+    t.earlier.lastChild.textContent = "Earlier output";
+  }
+
+  // Back to the end of the output, following it again with the screen alone.
+  function goLive() {
+    P.reading = false;
+    P.history = 0;
+    P.more = true;
+    termState();
+    $("pbody").scrollTop = $("pbody").scrollHeight;
+    loadScreen();
+  }
+
+  function termState() {
+    const t = P.term;
+    if (!t) return;
+    t.dot.classList.toggle("paused", P.reading);
+    t.live.hidden = !P.reading;
+    t.earlier.hidden = !P.more || P.history >= HISTORY_MAX;
+    t.start.hidden = P.more;
+    if (t.pane) t.label.textContent = (P.reading ? "paused" : "live") + " \u00b7 " + t.pane;
   }
 
   function termOff() {
@@ -1613,7 +1683,12 @@ button.chip.on { color: var(--text); border-color: var(--violet); }
     if (P.term) return P.term;
     const box = $("tab-term");
     box.textContent = "";
-    const t = {dot: h("i", {class: "dot"}), label: h("span", {class: "lbl"}), screen: h("div", {class: "term" + (P.wrap ? " wrap" : "")})};
+    const t = {dot: h("i", {class: "dot"}), label: h("span", {class: "lbl"}), screen: h("div", {class: "term" + (P.wrap ? " wrap" : "")}), pane: "",
+      earlier: h("button", {type: "button", class: "earlier"}, icon("up"), h("span", {text: "Earlier output"})),
+      start: h("div", {class: "histnote", text: "The start of what the terminal keeps", hidden: true}),
+      live: h("button", {type: "button", class: "golive", hidden: true}, icon("down"), "Live")};
+    t.earlier.addEventListener("click", earlier);
+    t.live.addEventListener("click", goLive);
     const wrap = h("button", {type: "button", class: "chip" + (P.wrap ? " on" : ""), "aria-pressed": String(P.wrap)}, icon("wrap"), "Wrap");
     wrap.addEventListener("click", () => {
       P.wrap = !P.wrap;
@@ -1622,26 +1697,29 @@ button.chip.on { color: var(--text); border-color: var(--violet); }
       wrap.setAttribute("aria-pressed", String(P.wrap));
       t.screen.classList.toggle("wrap", P.wrap);
     });
-    box.append(h("div", {class: "termbar"}, t.dot, t.label, wrap), t.screen);
+    box.append(h("div", {class: "termbar"}, t.dot, t.label, wrap), t.earlier, t.start, t.screen, t.live);
     P.term = t;
+    termState();
     return t;
   }
 
-  function screen(j) {
+  function screen(j, older) {
     const t = termParts();
     const body = $("pbody");
     const first = !t.screen.firstChild;
     const atBottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 48;
+    const height = body.scrollHeight, top = body.scrollTop;
     if (j.error) {
       t.dot.hidden = true;
       t.label.className = "lbl err";
       t.label.textContent = j.error;
+      t.earlier.hidden = true;
       t.screen.textContent = "";
       return;
     }
     t.dot.hidden = false;
     t.label.className = "lbl";
-    t.label.textContent = "live \u00b7 " + j.pane;
+    t.pane = j.pane;
     const frag = document.createDocumentFragment();
     for (const line of j.lines) {
       const ln = h("div", {class: "ln"});
@@ -1650,8 +1728,17 @@ button.chip.on { color: var(--text); border-color: var(--violet); }
     }
     t.screen.textContent = "";
     t.screen.append(frag);
-    // Follow the end of the output, unless it was scrolled up to read.
-    if (first || atBottom) body.scrollTop = body.scrollHeight;
+    if (older) {
+      // The older lines came in above: the view stays on what was being read. Far fewer
+      // than asked for means the terminal keeps no more.
+      body.scrollTop = top + (body.scrollHeight - height);
+      P.more = j.lines.length - P.lines >= HISTORY_STEP / 2;
+    } else if (first || (atBottom && !P.reading)) {
+      // Follow the end of the output.
+      body.scrollTop = body.scrollHeight;
+    }
+    P.lines = j.lines.length;
+    termState();
   }
 
   function segment(s) {
@@ -1776,6 +1863,7 @@ button.chip.on { color: var(--text); border-color: var(--violet); }
     for (const b of document.querySelectorAll(".switch button")) b.addEventListener("click", () => setView(b.dataset.view));
     for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => setTab(b.dataset.tab));
     $("scrim").addEventListener("click", close);
+    $("pbody").addEventListener("scroll", onScroll, {passive: true});
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && P.pid != null) close(); });
     const ta = $("prompt");
     ta.addEventListener("input", () => {
