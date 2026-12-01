@@ -19,6 +19,8 @@ struct Agent: Decodable, Identifiable, Equatable {
     let kind: String
     let name: String
     let project: String
+    /// The name it was given in agent-boards; older agent-boards sends none.
+    let label: String?
     let status: String
     let doing: String?
     let tool: String?
@@ -30,9 +32,11 @@ struct Agent: Decodable, Identifiable, Equatable {
     let findings: [Finding]?
 
     var id: Int { pid }
+    /// What to call it: the name it was given, else its project.
+    var title: String { label ?? project }
 
     enum CodingKeys: String, CodingKey {
-        case pid, kind, name, project, status, doing, tool, what, since, subagents
+        case pid, kind, name, project, label, status, doing, tool, what, since, subagents
         case toolKind = "tool_kind"
         case findings = "guard"
     }
@@ -314,11 +318,11 @@ final class Store: ObservableObject {
                 guard let before = old[a.pid], before.status != a.status else { continue }
                 switch a.status {
                 case "input":
-                    show(Peek(pid: a.pid, status: a.status, title: "\(a.project) needs you", detail: a.what))
+                    show(Peek(pid: a.pid, status: a.status, title: "\(a.title) needs you", detail: a.what))
                 case "waiting" where before.status == "working":
-                    show(Peek(pid: a.pid, status: a.status, title: "\(a.project) finished", detail: a.what))
+                    show(Peek(pid: a.pid, status: a.status, title: "\(a.title) finished", detail: a.what))
                 case "failed":
-                    show(Peek(pid: a.pid, status: a.status, title: "\(a.project) failed", detail: a.what))
+                    show(Peek(pid: a.pid, status: a.status, title: "\(a.title) failed", detail: a.what))
                 default:
                     break
                 }
@@ -329,7 +333,7 @@ final class Store: ObservableObject {
             }
             if let (a, f) = fresh.first {
                 let more = fresh.count > 1 ? " (+\(fresh.count - 1))" : ""
-                show(Peek(pid: a.pid, status: "guard", title: "\(a.project): \(f.why ?? "flagged")\(more)", detail: f.what))
+                show(Peek(pid: a.pid, status: "guard", title: "\(a.title): \(f.why ?? "flagged")\(more)", detail: f.what))
             }
         }
         for a in new {
@@ -447,7 +451,7 @@ final class Store: ObservableObject {
 
     private func type(_ text: String, to p: Peek, saying done: String) {
         busy = true
-        let project = agents.first { $0.pid == p.pid }?.project ?? "the agent"
+        let project = agents.first { $0.pid == p.pid }?.title ?? "the agent"
         call(["send", String(p.pid), text]) { [weak self] ok, out in
             guard let self else { return }
             self.busy = false
@@ -1213,7 +1217,7 @@ struct Row: View {
         HStack(spacing: 9) {
             StatusIcon(agent: agent)
                 .frame(width: 18)
-            Text(agent.project)
+            Text(agent.title)
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
@@ -1621,11 +1625,11 @@ func snapshot(to dir: String) {
     }
     render("collapsed")
     if let a = store.agents.first {
-        store.show(Peek(pid: a.pid, status: "waiting", title: "\(a.project) finished", detail: a.what))
+        store.show(Peek(pid: a.pid, status: "waiting", title: "\(a.title) finished", detail: a.what))
         render("peek")
         store.dismissPeek()
         // What the buttons look like: a prompt's choices, then a reply being typed.
-        store.show(Peek(pid: a.pid, status: "input", title: "\(a.project) needs you", detail: "Bash: git push origin main"))
+        store.show(Peek(pid: a.pid, status: "input", title: "\(a.title) needs you", detail: "Bash: git push origin main"))
         store.answers = .ready(Prompt(question: "Do you want to proceed?", choices: [
             Prompt.Choice(key: "1", label: "Yes", selected: true),
             Prompt.Choice(key: "2", label: "Yes, and don't ask again for git push commands", selected: false),
@@ -1633,13 +1637,13 @@ func snapshot(to dir: String) {
         ]))
         render("peek-input")
         store.dismissPeek()
-        store.show(Peek(pid: a.pid, status: "failed", title: "\(a.project) failed", detail: "API Error: 529 overloaded"))
+        store.show(Peek(pid: a.pid, status: "failed", title: "\(a.title) failed", detail: "API Error: 529 overloaded"))
         render("peek-failed")
         store.dismissPeek()
-        store.show(Peek(pid: a.pid, status: "guard", title: "\(a.project): force push to main", detail: "git push --force origin main"))
+        store.show(Peek(pid: a.pid, status: "guard", title: "\(a.title): force push to main", detail: "git push --force origin main"))
         render("peek-guard")
         store.dismissPeek()
-        store.show(Peek(pid: a.pid, status: "waiting", title: "\(a.project) finished", detail: a.what))
+        store.show(Peek(pid: a.pid, status: "waiting", title: "\(a.title) finished", detail: a.what))
         store.startReply()
         store.reply = "run the tests again"
         render("peek-reply")

@@ -927,7 +927,7 @@ fn draw_item(buf: &mut Buffer, area: Rect, it: &Item, n: &Node, t: f64, d: Densi
             1,
             style(sc_flash).add_modifier(Modifier::BOLD),
         );
-        let project = util::truncate(&a.project, room.saturating_sub(subs_w).max(4));
+        let project = util::truncate(a.name(), room.saturating_sub(subs_w).max(4));
         let detail = fit(&activity, room.saturating_sub(project.width() + subs_w + 2));
         let mut parts = vec![(project, style(theme::TEXT).add_modifier(Modifier::BOLD))];
         if let Some(detail) = detail {
@@ -969,8 +969,8 @@ fn draw_item(buf: &mut Buffer, area: Rect, it: &Item, n: &Node, t: f64, d: Densi
         }
     }
 
-    // Line 1: project and sub-agents.
-    let project = util::truncate(&a.project, room.saturating_sub(subs_w + 1).max(4));
+    // Line 1: its name and sub-agents.
+    let project = util::truncate(a.name(), room.saturating_sub(subs_w + 1).max(4));
     let mut first = vec![(project, style(theme::TEXT).add_modifier(Modifier::BOLD))];
     if !subs.is_empty() {
         first.push((" ".into(), style(theme::TEXT)));

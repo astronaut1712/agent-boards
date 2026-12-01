@@ -739,7 +739,8 @@ fn encode(s: &str) -> String {
         .collect()
 }
 
-fn base64(input: &[u8]) -> String {
+/// Standard base64, with padding.
+pub fn base64(input: &[u8]) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in input.chunks(3) {

@@ -7,6 +7,7 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::guard::Guard;
 use crate::model::{Agent, AgentKind, ChildProc, SessionInfo, Status, Turn};
+use crate::names;
 use crate::process::{self, Detected, ProcInfo, Scanner};
 use crate::providers::{
     ProcCtx, antigravity::Antigravity, claude::Claude, codex::Codex, gemini::Gemini, kiro::Kiro,
@@ -110,6 +111,7 @@ impl Collector {
                 )
             })
             .collect();
+        names::apply(&mut agents);
         self.guard.check(&mut agents, &procs);
         Snapshot {
             agents,
@@ -150,6 +152,7 @@ fn build_agent(
         detail,
         cwd: root.cwd.clone(),
         project: util::project_name(root.cwd.as_deref()),
+        label: None,
         command: util::one_line(&root.command_line(), 300),
         started_at: util::from_epoch_secs(root.start_time),
         cpu,

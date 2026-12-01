@@ -198,11 +198,6 @@ pub fn send(pane: &Pane, text: &str) -> Result<()> {
     }
 }
 
-/// What the pane shows right now, with its color escapes.
-pub fn capture(pane: &Pane) -> Result<String> {
-    grab(pane, true, 0)
-}
-
 /// What the pane shows, with up to `history` lines of its scrollback above, with its color
 /// escapes.
 pub fn capture_back(pane: &Pane, history: usize) -> Result<String> {

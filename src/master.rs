@@ -36,6 +36,7 @@ Reply with exactly one JSON object and nothing else:
 - "answer": a short reply in the language of the request. For a question about the agents, the answer itself. For work, who gets it and why, or why nobody can take it now.
 - "dispatch": only when the request asks for work to be done; otherwise []. Use only pids and folders that appear in the data.
 - Give work to the agent working in the folder (or project) the work is about. Only an agent with "can_take_prompt": true can take a prompt now. When the right agent can't, say so in "answer"; don't hand its work to an agent in another folder.
+- An agent may have a "name" the user gave it; a request that names an agent means that one.
 - When no agent works in that folder, start one there with "new", as an agent kind that worked in that folder before (else "claude").
 - A "prompt" is what that agent reads as its next instruction: self-contained and specific, in the language of the request.
 - Split work between agents only when it really is separate work in separate folders."#;
@@ -256,6 +257,9 @@ pub enum Target {
         pid: u32,
         agent: AgentKind,
         project: String,
+        /// The name it was given, if it has one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// A new session in a folder.
     New { agent: AgentKind, folder: PathBuf },
@@ -268,7 +272,12 @@ impl Target {
                 pid,
                 agent,
                 project,
-            } => format!("{} · {project} (pid {pid})", agent.label()),
+                name,
+            } => format!(
+                "{} · {} (pid {pid})",
+                agent.label(),
+                name.as_deref().unwrap_or(project)
+            ),
             Target::New { agent, folder } => {
                 format!("new {} in {}", agent.label(), util::short_path(folder))
             }
@@ -334,6 +343,7 @@ fn check(reply: Reply, agents: &[Agent], folders: &[Folder]) -> Plan {
                 pid,
                 agent: a.kind,
                 project: a.project.clone(),
+                name: a.label.clone(),
             }
         } else if let Some(new) = order.new {
             let folder = expand(&new.folder);
@@ -385,10 +395,15 @@ fn expand(path: &str) -> PathBuf {
 /// Why a step can't go now: its agent is busy or gone, or its folder isn't there.
 fn blocked(to: &Target, agents: &[Agent]) -> Option<String> {
     match to {
-        Target::Agent { pid, project, .. } => match agents.iter().find(|a| a.pid == *pid) {
-            None => Some(format!("{project} is no longer running")),
-            Some(a) => send::refusal(a.status).map(|why| format!("{project} {why}")),
-        },
+        Target::Agent {
+            pid, project, name, ..
+        } => {
+            let who = name.as_deref().unwrap_or(project);
+            match agents.iter().find(|a| a.pid == *pid) {
+                None => Some(format!("{who} is no longer running")),
+                Some(a) => send::refusal(a.status).map(|why| format!("{who} {why}")),
+            }
+        }
         Target::New { folder, .. } => {
             (!folder.is_dir()).then(|| format!("there is no folder {}", util::short_path(folder)))
         }
@@ -403,16 +418,12 @@ pub fn send(step: &Step, agents: &[Agent], handoffs: &mut Handoffs<String>) -> R
         bail!("{why}");
     }
     match &step.to {
-        Target::Agent {
-            pid,
-            agent,
-            project,
-        } => {
+        Target::Agent { pid, .. } => {
             let pane = send::locate(*pid)?;
             send::send(&pane, &step.prompt)?;
             Ok(format!(
-                "sent to {} · {project} via {}",
-                agent.label(),
+                "sent to {} via {}",
+                step.to.describe(),
                 pane.describe()
             ))
         }
@@ -461,6 +472,7 @@ fn context(agents: &[Agent], folders: &[Folder]) -> String {
             json!({
                 "pid": a.pid,
                 "agent": a.kind.label(),
+                "name": a.label,
                 "project": a.project,
                 "folder": a.cwd,
                 "status": a.status.label(),

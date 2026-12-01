@@ -586,14 +586,20 @@ pub fn draw_card(buf: &mut Buffer, area: Rect, card: &Card, t: f64, now: DateTim
     let tx = inner.x + TEXT_OFFSET;
     let tw = inner.width.saturating_sub(TEXT_OFFSET + 1);
     let style = |c: Rgb| Style::new().fg(c.c()).bg(bg.c());
-    put(
+    let end = put(
         buf,
         tx,
         inner.y,
-        &a.project,
+        a.name(),
         tw,
         style(theme::TEXT).add_modifier(Modifier::BOLD),
     );
+    // A named agent keeps its folder in sight, when there is room.
+    let used = end.saturating_sub(tx);
+    if a.label.is_some() && used + 6 < tw {
+        let folder = format!("  {}", a.project);
+        put(buf, end, inner.y, &folder, tw - used, style(theme::DIM));
+    }
     let title = a
         .title()
         .map(|t| util::one_line(t, 200))

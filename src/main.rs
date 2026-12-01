@@ -8,6 +8,7 @@ mod filters;
 mod graph;
 mod guard;
 mod guardview;
+mod helpview;
 mod jira;
 mod jsonl;
 mod launch;
@@ -15,6 +16,7 @@ mod master;
 mod masterview;
 mod mcp;
 mod model;
+mod names;
 mod newagent;
 mod output;
 mod overview;
@@ -31,6 +33,7 @@ mod usage;
 mod util;
 mod view;
 mod web;
+mod webview;
 
 use std::io::IsTerminal;
 use std::time::Duration;
@@ -107,7 +110,8 @@ enum Command {
         /// values are masked, but a terminal can show things the masking misses
         #[arg(long)]
         screen: bool,
-        /// Let the page type a prompt into an agent that waits for one. Needs a password
+        /// Let the page type a prompt into an agent that waits for one, answer an agent's
+        /// permission prompt, name agents and ask the master. Needs a password
         #[arg(long)]
         send: bool,
         /// Also reach it from the internet, through a Cloudflare quick tunnel (cloudflared, no
@@ -498,7 +502,7 @@ fn send_prompt(opts: Options, pid: u32, text: &str, force: bool, dry_run: bool) 
         .iter()
         .find(|a| a.pid == pid)
         .ok_or_else(|| anyhow!("no running agent with pid {pid}; see `agent-boards list`"))?;
-    let who = format!("{} · {} (pid {pid})", agent.kind.label(), agent.project);
+    let who = format!("{} · {} (pid {pid})", agent.kind.label(), agent.name());
     if !force && let Some(why) = send::refusal(agent.status) {
         bail!("{who} {why}; use --force to send anyway");
     }
@@ -524,7 +528,7 @@ fn answer_prompt(
     let agent = snapshot.agents.iter().find(|a| a.pid == pid);
     let who = agent.map_or_else(
         || format!("pid {pid}"),
-        |a| format!("{} · {} (pid {pid})", a.kind.label(), a.project),
+        |a| format!("{} · {} (pid {pid})", a.kind.label(), a.name()),
     );
     // Keys meant for a prompt would land in the agent's input box (or interrupt it)
     // when it isn't showing one.

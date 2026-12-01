@@ -26,9 +26,11 @@ use crate::dispatch;
 use crate::filters;
 use crate::graph::{self, Pick};
 use crate::guard::Level;
+use crate::helpview::{self, Help};
 use crate::jira;
 use crate::launch;
 use crate::model::{Agent, AgentKind, Status};
+use crate::names;
 use crate::newagent;
 use crate::overview;
 use crate::preview;
@@ -39,7 +41,7 @@ use crate::tickets;
 use crate::usage::Usage;
 use crate::util;
 use crate::view::{self, Sort};
-use crate::{guardview, master, masterview};
+use crate::{guardview, master, masterview, webview};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPARK: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -134,23 +136,37 @@ pub fn run(opts: Options, interval: StdDuration, sort: Sort) -> Result<()> {
     result
 }
 
-/// The prompt being typed for an agent.
+/// What the text box at the bottom is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// A prompt to type into the agent.
+    Prompt,
+    /// A name for the agent; the process started at this time (Unix seconds).
+    Rename { started: i64 },
+}
+
+/// The prompt being typed for an agent, or its new name.
 struct Compose {
     pid: u32,
     who: String,
     text: String,
     /// Cursor position, in characters.
     cursor: usize,
+    purpose: Purpose,
 }
 
 impl Compose {
     fn insert(&mut self, s: &str) {
         let at = self.byte_at(self.cursor);
-        let clean: String = s
+        let mut clean: String = s
             .chars()
             .map(|c| if c.is_whitespace() { ' ' } else { c })
             .filter(|c| !c.is_control())
             .collect();
+        if let Purpose::Rename { .. } = self.purpose {
+            let room = names::MAX.saturating_sub(self.text.chars().count());
+            clean = clean.chars().take(room).collect();
+        }
         self.text.insert_str(at, &clean);
         self.cursor += clean.chars().count();
     }
@@ -296,6 +312,10 @@ struct App {
     /// Where `t` goes back to.
     before_tickets: Mode,
     toast: Option<Toast>,
+    /// The web view, once `w` started it.
+    web: Option<webview::Web>,
+    /// The keys, while `h` shows them.
+    help: Option<Help>,
 }
 
 impl App {
@@ -334,6 +354,8 @@ impl App {
             handoffs: launch::Handoffs::default(),
             before_tickets: Mode::Board,
             toast: None,
+            web: None,
+            help: None,
         }
     }
 
@@ -355,6 +377,7 @@ impl App {
             }
             self.dispatch_tick();
             self.master_tick();
+            self.web_tick();
             terminal.draw(|f| self.draw(f))?;
 
             if !event::poll(FRAME)? {
@@ -363,7 +386,8 @@ impl App {
             let key = match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => key,
                 Event::Paste(text) => {
-                    if self.guard.is_some() {
+                    let web = self.web.as_ref().is_some_and(|w| w.shown);
+                    if self.help.is_some() || web || self.guard.is_some() {
                         // The guard's list takes no text.
                     } else if let Some(m) = &mut self.master {
                         m.paste(&text);
@@ -377,20 +401,29 @@ impl App {
                     continue;
                 }
                 Event::Mouse(m) => {
-                    if self.filtering.is_some() || self.master.is_some() || self.guard.is_some() {
+                    let web = self.web.as_ref().is_some_and(|w| w.shown);
+                    if let Some(h) = &mut self.help {
+                        // The wheel scrolls the keys; nothing behind them takes a click.
+                        match m.kind {
+                            MouseEventKind::ScrollDown => h.scroll_by(3),
+                            MouseEventKind::ScrollUp => h.scroll_by(-3),
+                            _ => {}
+                        }
+                    } else if web
+                        || self.filtering.is_some()
+                        || self.master.is_some()
+                        || self.guard.is_some()
+                    {
                         // The dialog is keyboard only; clicks don't reach what's behind it.
                     } else if self.picker.is_some() {
                         self.picker_mouse(m, wake);
-                    } else if self.preview.is_some() {
-                        // The wheel flips through agents; a click opens a link, and otherwise
-                        // stays inside the preview.
-                        match m.kind {
-                            MouseEventKind::ScrollDown => self.preview_step(1),
-                            MouseEventKind::ScrollUp => self.preview_step(-1),
-                            MouseEventKind::Down(MouseButton::Left) => {
-                                self.click_link(&m);
-                            }
-                            _ => {}
+                    } else if let Some(p) = &mut self.preview {
+                        // The wheel scrolls back through the output, a drag selects text to
+                        // copy, and a click opens a link; nothing reaches what's behind.
+                        match p.mouse(m) {
+                            preview::Mouse::Nothing => {}
+                            preview::Mouse::Open(url) => self.open_link(&url),
+                            preview::Mouse::Copy(text) => self.copy(&text),
                         }
                     } else if self.compose.is_none() {
                         self.mouse(m);
@@ -399,6 +432,28 @@ impl App {
                 }
                 _ => continue,
             };
+            if let Some(h) = &mut self.help {
+                if h.key(key) {
+                    self.help = None;
+                }
+                continue;
+            }
+            if let Some(w) = self.web.as_mut().filter(|w| w.shown) {
+                match w.key(key) {
+                    webview::Outcome::Stay => {}
+                    webview::Outcome::Hide => w.shown = false,
+                    webview::Outcome::Say(text, error) => self.notify(text, error),
+                    webview::Outcome::Help => self.help = Some(Help::open(helpview::Context::Web)),
+                    webview::Outcome::Stop => {
+                        // A tunnel takes a moment to close; the dashboard doesn't wait for it.
+                        if let Some(w) = self.web.take() {
+                            thread::spawn(move || drop(w));
+                        }
+                        self.notify("stopped serving the web view".into(), false);
+                    }
+                }
+                continue;
+            }
             if let Some(popup) = &mut self.guard {
                 let agents = self
                     .snapshot
@@ -479,7 +534,10 @@ impl App {
                     return Ok(());
                 }
                 KeyCode::Char('p') => self.open_compose(),
+                KeyCode::Char('e') => self.open_rename(),
+                KeyCode::Char('o') => self.jump(),
                 KeyCode::Char('m') => self.open_master(),
+                KeyCode::Char('w') => self.open_web(),
                 KeyCode::Char('!') => self.guard = Some(guardview::Popup::default()),
                 KeyCode::Char('t') => {
                     self.before_tickets = self.mode;
@@ -494,7 +552,10 @@ impl App {
                 KeyCode::Down | KeyCode::Char('j') => self.move_by(row),
                 KeyCode::Up | KeyCode::Char('k') => self.move_by(-row),
                 KeyCode::Right | KeyCode::Char('l') => self.move_by(1),
-                KeyCode::Left | KeyCode::Char('h') => self.move_by(-1),
+                KeyCode::Left => self.move_by(-1),
+                KeyCode::Char('h') | KeyCode::Char('?') => {
+                    self.help = Some(Help::open(helpview::Context::Dashboard));
+                }
                 KeyCode::PageDown => self.move_by(page),
                 KeyCode::PageUp => self.move_by(-page),
                 KeyCode::Home | KeyCode::Char('g') if self.mode == Mode::Graph => {
@@ -546,7 +607,7 @@ impl App {
             return;
         }
         let Some(a) = self.selected() else { return };
-        let who = format!("{} · {}", a.kind.label(), a.project);
+        let who = format!("{} · {}", a.kind.label(), a.name());
         if let Some(why) = send::refusal(a.status) {
             self.notify(format!("{who} {why}"), true);
             return;
@@ -556,7 +617,64 @@ impl App {
             who,
             text: String::new(),
             cursor: 0,
+            purpose: Purpose::Prompt,
         });
+    }
+
+    /// `e`: give the selected agent a name, shown instead of its project.
+    fn open_rename(&mut self) {
+        if let Some(kind) = self.hub() {
+            let msg = format!("{} is a provider: select one of its sessions", kind.label());
+            self.notify(msg, true);
+            return;
+        }
+        let Some(a) = self.selected() else { return };
+        let text = a.label.clone().unwrap_or_default();
+        self.compose = Some(Compose {
+            pid: a.pid,
+            who: format!("{} · {}", a.kind.label(), a.project),
+            cursor: text.chars().count(),
+            text,
+            purpose: Purpose::Rename {
+                started: a.started_at.timestamp(),
+            },
+        });
+    }
+
+    /// `o`: brings up the terminal tab the selected agent runs in.
+    fn jump(&mut self) {
+        if self.hub().is_some() {
+            self.notify("select a session to go to its tab".into(), true);
+            return;
+        }
+        let Some(a) = self.selected() else { return };
+        let who = format!("{} · {}", a.kind.label(), a.name());
+        match send::locate(a.pid).and_then(|pane| send::focus(&pane).map(|()| pane)) {
+            Ok(pane) => self.notify(format!("went to {who} in {}", pane.describe()), false),
+            Err(e) => self.notify(format!("could not go to {who}: {e}"), true),
+        }
+    }
+
+    /// `w`: serves the web view, and shows the QR code to open it from a phone.
+    fn open_web(&mut self) {
+        if let Some(w) = &mut self.web {
+            w.shown = true;
+            return;
+        }
+        match webview::Web::start(self.snapshot.as_ref()) {
+            Ok(w) => self.web = Some(w),
+            Err(e) => self.notify(format!("could not serve the web view: {e:#}"), true),
+        }
+    }
+
+    /// What the web view logged (sign-ins, prompts sent from it), and its tunnel.
+    fn web_tick(&mut self) {
+        let Some(w) = &mut self.web else { return };
+        let said = w.tick();
+        // The latest says enough; the footer shows one line at a time.
+        if let Some((text, error)) = said.into_iter().last() {
+            self.notify(text, error);
+        }
     }
 
     /// `m`: the master's popup.
@@ -611,6 +729,27 @@ impl App {
             }
             KeyCode::Enter => {
                 let Some(c) = self.compose.take() else { return };
+                if let Purpose::Rename { started } = c.purpose {
+                    // An empty name takes the name away.
+                    match names::set(c.pid, started, &c.text) {
+                        Ok(name) => {
+                            let said = match &name {
+                                Some(n) => format!("{} is now “{n}”", c.who),
+                                None => format!("{} has no name now", c.who),
+                            };
+                            // Shown at once; the next snapshot reads it from the file.
+                            if let Some(s) = &mut self.snapshot {
+                                for a in s.agents.iter_mut().filter(|a| a.pid == c.pid) {
+                                    a.label = name.clone();
+                                }
+                            }
+                            self.notify(said, false);
+                        }
+                        Err(e) => self.notify(format!("could not name {}: {e:#}", c.who), true),
+                    }
+                    let _ = wake.send(());
+                    return;
+                }
                 if c.text.trim().is_empty() {
                     return;
                 }
@@ -682,7 +821,10 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => self.tickets.move_ticket(d, 1),
             KeyCode::Up | KeyCode::Char('k') => self.tickets.move_ticket(d, -1),
             KeyCode::Right | KeyCode::Char('l') => self.tickets.move_choice(d, 1),
-            KeyCode::Left | KeyCode::Char('h') => self.tickets.move_choice(d, -1),
+            KeyCode::Left => self.tickets.move_choice(d, -1),
+            KeyCode::Char('h') | KeyCode::Char('?') => {
+                self.help = Some(Help::open(helpview::Context::Jira));
+            }
             KeyCode::Char('r') => {
                 self.dispatcher.refresh();
                 let _ = wake.send(());
@@ -737,12 +879,15 @@ impl App {
     }
 
     fn preview_key(&mut self, key: KeyEvent) {
+        let Some(p) = &mut self.preview else { return };
         match key.code {
+            // Esc lets go of a selection first.
+            KeyCode::Esc if p.unselect() => {}
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('z') | KeyCode::Char(' ') => {
                 self.preview = None;
             }
-            KeyCode::Enter => {
-                let pane = self.preview.as_ref().and_then(|p| p.pane().cloned());
+            KeyCode::Enter | KeyCode::Char('o') => {
+                let pane = p.pane().cloned();
                 self.preview = None;
                 if let Some(pane) = pane
                     && let Err(e) = send::focus(&pane)
@@ -751,13 +896,43 @@ impl App {
                 }
             }
             KeyCode::Char('p') => self.open_compose(),
-            KeyCode::Left | KeyCode::Up | KeyCode::Char('h') | KeyCode::Char('k') => {
-                self.preview_step(-1);
+            KeyCode::Char('e') => self.open_rename(),
+            KeyCode::Char('y') => {
+                let text = p.copy_text();
+                self.copy(&text);
             }
-            KeyCode::Right | KeyCode::Down | KeyCode::Char('l') | KeyCode::Char('j') => {
-                self.preview_step(1);
+            KeyCode::Up | KeyCode::Char('k') => p.scroll(1),
+            KeyCode::Down | KeyCode::Char('j') => p.scroll(-1),
+            KeyCode::PageUp => p.page(true),
+            KeyCode::PageDown => p.page(false),
+            KeyCode::Home | KeyCode::Char('g') => p.top(),
+            KeyCode::End | KeyCode::Char('G') => p.live(),
+            KeyCode::Left => self.preview_step(-1),
+            KeyCode::Right | KeyCode::Char('l') => self.preview_step(1),
+            KeyCode::Char('h') | KeyCode::Char('?') => {
+                self.help = Some(Help::open(helpview::Context::Zoom));
             }
             _ => {}
+        }
+    }
+
+    /// Puts text on the clipboard, and says so.
+    fn copy(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            self.notify("nothing to copy".into(), true);
+            return;
+        }
+        match util::copy(text) {
+            Ok(whose) => {
+                let n = text.chars().count();
+                let lines = text.lines().count();
+                let what = match lines {
+                    0 | 1 => format!("{n} characters"),
+                    l => format!("{l} lines ({n} characters)"),
+                };
+                self.notify(format!("copied {what} to {whose}"), false);
+            }
+            Err(e) => self.notify(format!("could not copy: {e:#}"), true),
         }
     }
 
@@ -826,7 +1001,7 @@ impl App {
             (
                 f.level,
                 f.at,
-                format!("{} · {}: {} · {}", a.kind.label(), a.project, f.why, f.what),
+                format!("{} · {}: {} · {}", a.kind.label(), a.name(), f.why, f.what),
             )
         };
         for a in &snap.agents {
@@ -886,7 +1061,7 @@ impl App {
                     at: t,
                     pid: a.pid,
                     kind: a.kind,
-                    project: a.project.clone(),
+                    project: a.name().to_owned(),
                     glyph,
                     color,
                     text,
@@ -908,7 +1083,7 @@ impl App {
                 at,
                 pid: a.pid,
                 kind: a.kind,
-                project: a.project.clone(),
+                project: a.name().to_owned(),
                 glyph,
                 color,
                 text,
@@ -932,7 +1107,7 @@ impl App {
                     at: Local::now(),
                     pid,
                     kind: t.last.kind,
-                    project: t.last.project.clone(),
+                    project: t.last.name().to_owned(),
                     glyph: "⊘".into(),
                     color: theme::DIM,
                     text: "exited".into(),
@@ -963,6 +1138,9 @@ impl App {
                 .collect(),
             false => Vec::new(),
         };
+        if let Some(w) = &self.web {
+            w.publish(&snap);
+        }
         self.snapshot = Some(snap);
         self.rebuild();
         if let Some(worst) = at_start.iter().max() {
@@ -1118,11 +1296,15 @@ impl App {
         else {
             return false;
         };
-        match util::open_url(&url) {
-            Ok(()) => self.notify(format!("opened {}", util::one_line(&url, 120)), false),
+        self.open_link(&url);
+        true
+    }
+
+    fn open_link(&mut self, url: &str) {
+        match util::open_url(url) {
+            Ok(()) => self.notify(format!("opened {}", util::one_line(url, 120)), false),
             Err(e) => self.notify(format!("{e:#}"), true),
         }
-        true
     }
 
     fn move_by(&mut self, delta: isize) {
@@ -1219,11 +1401,16 @@ impl App {
         } else {
             ""
         };
+        let web = self
+            .web
+            .as_ref()
+            .map(|w| format!("{} · ", w.label()))
+            .unwrap_or_default();
         board::draw_header(
             f.buffer_mut(),
             header,
             self.snapshot.as_ref().map(|s| s.agents.as_slice()),
-            &format!("{autopilot}{mode} · {clock}"),
+            &format!("{web}{autopilot}{mode} · {clock}"),
             t,
         );
         match self.mode {
@@ -1260,8 +1447,9 @@ impl App {
                 .snapshot
                 .as_ref()
                 .and_then(|s| s.agents.iter().find(|a| a.pid == pid));
-            // It covers the details pane: only its own links can be clicked.
-            self.links = p.draw(f.buffer_mut(), zoom, agent, t);
+            // It covers the details pane, whose links can't be clicked then.
+            p.draw(f.buffer_mut(), zoom, agent, t);
+            self.links.clear();
         }
         if let Some(c) = &self.compose {
             draw_compose(f, area, c, t);
@@ -1287,6 +1475,12 @@ impl App {
         if let Some(p) = &mut self.picker {
             p.tick();
             p.draw(f.buffer_mut(), area, t);
+        }
+        if let Some(w) = self.web.as_ref().filter(|w| w.shown) {
+            w.draw(f.buffer_mut(), area, t);
+        }
+        if let Some(h) = &mut self.help {
+            h.draw(f.buffer_mut(), area);
         }
         theme::finish_frame(f.buffer_mut());
     }
@@ -1848,9 +2042,14 @@ impl App {
             .and_then(|s| s.version.as_deref())
             .map(|v| format!(" {v}"))
             .unwrap_or_default();
+        let named = a
+            .label
+            .as_deref()
+            .map(|n| format!(" {n} ·"))
+            .unwrap_or_default();
         let title = Span::styled(
             format!(
-                " {}{version} · pid {} · up {} ",
+                "{named} {}{version} · pid {} · up {} ",
                 a.kind.display_name(),
                 a.pid,
                 util::fmt_duration(now - a.started_at)
@@ -1897,6 +2096,8 @@ impl App {
             let spans = vec![
                 key("q"),
                 text("quit"),
+                key("h"),
+                text("help"),
                 key("↑↓"),
                 text("ticket"),
                 key("←→"),
@@ -1922,6 +2123,8 @@ impl App {
         let spans = vec![
             key("q"),
             text("quit"),
+            key("h"),
+            text("help"),
             key("←↑↓→"),
             text("select"),
             key("p"),
@@ -1932,6 +2135,12 @@ impl App {
             text("guard"),
             key("z"),
             text("zoom"),
+            key("o"),
+            text("go to tab"),
+            key("e"),
+            text("rename"),
+            key("w"),
+            text(if self.web.is_some() { "web: on" } else { "web" }),
             key("n"),
             text("new"),
             key("t"),
@@ -2031,20 +2240,26 @@ fn draw_compose(f: &mut Frame, screen: Rect, c: &Compose, t: f64) {
         height: 3,
     };
     let accent = theme::status(Status::Waiting);
+    let (title, hints) = match c.purpose {
+        Purpose::Prompt => (
+            format!(" ✎ prompt for {} ", c.who),
+            " enter send · esc cancel · ctrl-u clear ",
+        ),
+        Purpose::Rename { .. } => (
+            format!(" ✎ name for {} ", c.who),
+            " enter save · empty: no name · esc cancel · ctrl-u clear ",
+        ),
+    };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(accent.c()).bg(theme::CARD_SELECTED.c()))
         .style(Style::new().bg(theme::CARD_SELECTED.c()))
         .title(Span::styled(
-            format!(" ✎ prompt for {} ", c.who),
+            title,
             Style::new().fg(accent.c()).add_modifier(Modifier::BOLD),
         ))
         .title_bottom(
-            Line::from(Span::styled(
-                " enter send · esc cancel · ctrl-u clear ",
-                Style::new().fg(theme::DIM.c()),
-            ))
-            .right_aligned(),
+            Line::from(Span::styled(hints, Style::new().fg(theme::DIM.c()))).right_aligned(),
         );
     f.render_widget(Clear, area);
     let inner = block.inner(area);
@@ -2149,7 +2364,7 @@ impl Col {
         match self {
             Col::Status => "  STATUS",
             Col::Agent => "AGENT",
-            Col::Project => "PROJECT",
+            Col::Project => "NAME",
             Col::Last => "LAST",
             Col::Model => "MODEL",
             Col::Ctx => "CTX",
@@ -2196,7 +2411,7 @@ impl Col {
             }
             Col::Agent => Cell::from(a.kind.label()).style(fg(theme::agent(a.kind))),
             Col::Project => {
-                Cell::from(util::truncate(&a.project, project as usize)).style(fg(theme::TEXT))
+                Cell::from(util::truncate(a.name(), project as usize)).style(fg(theme::TEXT))
             }
             Col::Last => Cell::from(view::last_cell(a, now)).style(fg(theme::TEXT)),
             Col::Model => {

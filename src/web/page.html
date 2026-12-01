@@ -555,6 +555,74 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
 .sendbtn:disabled { cursor: default; color: var(--text3); background: var(--raised); }
 .sendbtn.busy { cursor: progress; }
 
+/* Naming an agent */
+.pt .tt { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.pt .tt h2 { min-width: 0; }
+.rename {
+  flex: none; display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 8px; cursor: pointer;
+  color: var(--text3); background: none; transition: color .15s var(--ease), background-color .15s var(--ease);
+}
+@media (hover: hover) { .rename:hover { color: var(--text); background: var(--raised); } }
+.namebox { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; margin: -4px 0 4px; }
+.namebox input {
+  flex: 1 1 200px; min-width: 0; height: 36px; padding: 0 12px; border-radius: 10px; outline: none;
+  color: var(--text); background: var(--raised); border: 1px solid rgba(238, 240, 245, .3); font: inherit; font-size: 16px; line-height: 20px;
+}
+.namebox input::placeholder { color: var(--text3); }
+.namebox input:disabled { opacity: .6; }
+.namebox button { flex: none; height: 36px; padding: 0 12px; border-radius: 10px; cursor: pointer; font-size: 13px; font-weight: 500; }
+.namebox .save { border: 0; color: var(--bg); background: var(--text); }
+.namebox .cancel { color: var(--text2); background: none; border: 1px solid var(--hair2); }
+
+/* Answering the agent's own prompt: its question, and a button per choice */
+.answer { margin: 0 0 12px; }
+.answer[hidden] { display: none; }
+.answer .q { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; font-size: 14px; line-height: 20px; font-weight: 500; overflow-wrap: anywhere; }
+.answer .q .lamp { --c: var(--accent); margin-top: 6px; }
+.choices { display: flex; flex-direction: column; gap: 4px; max-height: 40vh; overflow-y: auto; }
+.choice {
+  appearance: none; display: flex; align-items: baseline; gap: 12px; width: 100%; min-height: 40px; padding: 10px 12px; border-radius: 10px;
+  cursor: pointer; text-align: left; font-size: 14px; line-height: 20px; color: var(--text); background: var(--raised); border: 1px solid var(--hair);
+  transition: background-color .15s var(--ease), border-color .15s var(--ease), transform .15s var(--ease);
+}
+@media (hover: hover) { .choice:hover:not(:disabled) { background: #222735; border-color: var(--hair2); } }
+.choice:active:not(:disabled) { transform: scale(.99); }
+.choice:disabled { cursor: progress; opacity: .6; }
+.choice b { flex: none; min-width: 16px; font: 500 12px/20px var(--mono); color: var(--text3); }
+.choice span { min-width: 0; overflow-wrap: anywhere; }
+.choice.sel { border-color: rgba(226, 122, 169, .5); }
+.choice.sel b { color: var(--accent); }
+
+/* The master: one request at a time, its answer, and the prompts it proposes */
+.mintro { margin: 0; font-size: 14px; line-height: 20px; color: var(--text2); }
+.mintro + .mintro { margin-top: 12px; }
+.mintro q { color: var(--text); }
+.mturn + .mturn { margin-top: 24px; }
+.mturn .who { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 16px; color: var(--text3); }
+.mtext { margin-top: 4px; font-size: 14px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mtext.err { color: var(--text); }
+.mthink { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; line-height: 20px; color: var(--text2); }
+.msteps { margin-top: 16px; }
+.mstep { display: flex; gap: 12px; padding: 12px; cursor: pointer; }
+.mstep + .mstep { border-top: 1px solid var(--hair); }
+.mstep input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--text); }
+.mstep.off { cursor: default; }
+.mstep .mc { min-width: 0; flex: 1; }
+.mstep .to { font-size: 13px; line-height: 20px; font-weight: 500; overflow-wrap: anywhere; }
+.mstep .pr { margin-top: 4px; font: 12px/16px var(--mono); color: var(--text2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.mstep .no { display: flex; gap: 8px; margin-top: 8px; font-size: 12px; line-height: 16px; color: var(--text2); }
+.mstep .no .ic { width: 14px; height: 14px; color: var(--failed); }
+.mgo { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+.primary {
+  appearance: none; display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 16px; border: 0; border-radius: 10px; cursor: pointer;
+  font-size: 13px; font-weight: 500; color: var(--bg); background: var(--text); transition: transform .15s var(--ease);
+}
+.primary:active:not(:disabled) { transform: scale(.97); }
+.primary:disabled { cursor: default; color: var(--text3); background: var(--raised); }
+.mres { margin-top: 12px; }
+.mres .si.ok { color: var(--working); }
+.mres .si.bad { color: var(--failed); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
@@ -573,6 +641,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
         <button type="button" role="tab" data-view="graph" data-icon="graph" title="Graph" aria-label="Graph"><span>Graph</span></button>
         <button type="button" role="tab" data-view="timeline" data-icon="timeline" title="Timeline" aria-label="Timeline"><span>Timeline</span></button>
       </div>
+      <button type="button" id="masterbtn" class="iconbtn" title="Ask the master" aria-label="Ask the master" data-icon="chat" hidden></button>
       <button type="button" id="avbtn" class="iconbtn" title="Avatars" aria-label="Choose the avatars" aria-haspopup="menu" data-icon="smile"></button>
       <button type="button" id="signout" class="iconbtn" title="Sign out" aria-label="Sign out" data-icon="logout" hidden></button>
     </div>
@@ -602,10 +671,29 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     <div id="tab-term" hidden></div>
   </div>
   <form id="composer" class="composer" hidden>
+    <div id="answer" class="answer" hidden></div>
     <div id="cnote" class="cnote" role="status" hidden></div>
     <div class="crow">
       <textarea id="prompt" rows="1" maxlength="8000" enterkeyhint="send" autocomplete="off" aria-label="Prompt"></textarea>
       <button type="submit" id="sendbtn" class="sendbtn" aria-label="Send" data-icon="send"></button>
+    </div>
+  </form>
+</aside>
+<aside id="mpanel" class="panel composing" role="dialog" aria-modal="true" aria-labelledby="m-title">
+  <div class="grab" aria-hidden="true"></div>
+  <div class="phead">
+    <div class="pt">
+      <h2 id="m-title">Master</h2>
+      <div class="sub"><span>Sees every agent, hands out work. Nothing is sent until you choose.</span></div>
+    </div>
+    <button type="button" id="mclose" class="x" aria-label="Close" data-icon="x"></button>
+  </div>
+  <div id="mbody" class="pbody"></div>
+  <form id="mcomposer" class="composer">
+    <div id="mnote" class="cnote" role="status" hidden></div>
+    <div class="crow">
+      <textarea id="mprompt" rows="1" maxlength="4000" enterkeyhint="send" autocomplete="off" aria-label="Ask the master"></textarea>
+      <button type="submit" id="msend" class="sendbtn" aria-label="Ask" data-icon="send"></button>
     </div>
   </form>
 </aside>
@@ -651,6 +739,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     smile: ["M8 1.75a6.25 6.25 0 1 0 0 12.5 6.25 6.25 0 0 0 0-12.5z", "M5.4 9.4c.6.95 1.5 1.45 2.6 1.45s2-.5 2.6-1.45", "M6 6.3h.01", "M10 6.3h.01"],
     up: ["M8 13V3.5", "M4 7.25 8 3.25l4 4"],
     down: ["M8 3v9.5", "M4 8.75l4 4 4-4"],
+    chat: ["M3.25 2.75h9.5c.85 0 1.5.65 1.5 1.5v5.5c0 .85-.65 1.5-1.5 1.5H8.5l-3.25 2.5v-2.5h-2c-.85 0-1.5-.65-1.5-1.5v-5.5c0-.85.65-1.5 1.5-1.5z", "M5 6h6", "M5 8.25h3.5"],
   };
 
   let SPR = {kinds: {}, status: {}};
@@ -678,6 +767,8 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
   }
   const nowS = () => Date.now() / 1000;
   const kindOf = (k) => SPR.kinds[k] || {};
+  // What to call an agent: the name it was given, else its project.
+  const nameOf = (a) => a.label || a.project || "?";
 
   // Elements are built with the DOM, never from HTML text: what the agents write stays text.
   function h(tag, props, ...kids) {
@@ -1134,6 +1225,9 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     const need = agents.filter((a) => a.status === "input").length;
     document.title = (need ? "(" + need + ") " : "") + "agent-boards";
     $("signout").hidden = !(STATE && STATE.login);
+    $("masterbtn").hidden = !(STATE && STATE.master && !expired);
+    // A link to the master's sheet works once the page knows the master is there.
+    if (location.hash === "#master" && STATE && STATE.master && !M.open) route();
     if (P.pid != null) composer();
   }
 
@@ -1193,7 +1287,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
   function fillCard(c, a) {
     const k = kindOf(a.kind);
     c.el.className = "card st-" + a.status;
-    c.el.setAttribute("aria-label", (a.project || "?") + ", " + (k.name || a.kind) + ", " + (LABEL[a.status] || a.status));
+    c.el.setAttribute("aria-label", nameOf(a) + ", " + (k.name || a.kind) + ", " + (LABEL[a.status] || a.status));
     // The mascot is redrawn only when its pose changes, so its animation runs on.
     const mkey = a.kind + "/" + a.status + "/" + a.doing;
     if (c.mkey !== mkey) {
@@ -1211,8 +1305,8 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     // What the guard flagged closes the card, below the rest.
     put(c.body,
       put(h("div", {class: "cmain"}),
-        h("div", {class: "r1"}, h("span", {class: "proj", text: a.project || "?"}), tag(a)),
-        h("div", {class: "r2"}, h("span", {class: "kind", text: k.name || a.name || a.kind}), a.since ? since(a.since) : null, h("span", {text: "pid " + a.pid})),
+        h("div", {class: "r1"}, h("span", {class: "proj", text: nameOf(a)}), tag(a)),
+        h("div", {class: "r2"}, h("span", {class: "kind", text: k.name || a.name || a.kind}), a.label ? h("span", {text: a.project}) : null, a.since ? since(a.since) : null, h("span", {text: "pid " + a.pid})),
         activity(a), subsLine(a), meta(a)),
       flagLine(a));
   }
@@ -1387,14 +1481,14 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     g.el.className = "gnode st-" + a.status + (n.right ? " right" : " left");
     g.el.style.width = n.w + "px";
     g.el.style.transform = `translate(${n.x}px, ${n.y}px)`;
-    g.el.setAttribute("aria-label", (a.project || "?") + ", " + (k.name || a.kind) + ", " + (LABEL[a.status] || a.status));
+    g.el.setAttribute("aria-label", nameOf(a) + ", " + (k.name || a.kind) + ", " + (LABEL[a.status] || a.status));
     const mkey = a.kind + "/" + a.status + "/" + a.doing;
     if (g.mkey !== mkey) { g.mkey = mkey; g.mbox.textContent = ""; g.mbox.append(avatar(a.kind, a.status, a.doing, 28, a.pid, true)); }
-    const tkey = JSON.stringify([a.project, a.status, a.doing, a.tool, a.tool_kind, a.what, a.since, a.flags, worst(a), a.subs]);
+    const tkey = JSON.stringify([nameOf(a), a.status, a.doing, a.tool, a.tool_kind, a.what, a.since, a.flags, worst(a), a.subs]);
     if (g.tkey === tkey) return;
     g.tkey = tkey;
     g.text.textContent = "";
-    const l1 = h("span", {class: "n1"}, h("b", {text: a.project || "?"}));
+    const l1 = h("span", {class: "n1"}, h("b", {text: nameOf(a)}));
     if (a.flags) l1.append(h("span", {class: "gf lv-" + worst(a), title: "Flagged by the guard"}, icon("triangle"), String(a.flags)));
     const l2 = h("span", {class: "n2"}, lamp());
     if (a.status === "working" && a.doing === "tool" && a.tool) l2.append(h("span", {class: "tl", text: a.tool + (a.what ? " " + a.what : "")}));
@@ -1473,7 +1567,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
   }
 
   // What a screen reader says for an agent's tile, desk or row.
-  const spoken = (a) => (a.project || "?") + ", " + (kindOf(a.kind).name || a.kind) + ", " + (LABEL[a.status] || a.status);
+  const spoken = (a) => nameOf(a) + ", " + (kindOf(a.kind).name || a.kind) + ", " + (LABEL[a.status] || a.status);
   // An avatar redrawn only when its pose or the set changes, so its animation runs on.
   function pose(slot, a, size, small) {
     const key = AVSET + "/" + a.kind + "/" + a.status + "/" + a.doing;
@@ -1536,13 +1630,13 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     t.el.className = "tile st-" + a.status;
     t.el.setAttribute("aria-label", spoken(a));
     pose(t.ava, a, 40);
-    const key = JSON.stringify([a.project, a.kind, a.since, a.status, a.doing, a.tool, a.what, a.flags, worst(a)]);
+    const key = JSON.stringify([nameOf(a), a.project, a.kind, a.since, a.status, a.doing, a.tool, a.what, a.flags, worst(a)]);
     if (t.key === key) return;
     t.key = key;
     t.body.textContent = "";
     put(t.body,
-      h("div", {class: "t1"}, h("b", {text: a.project || "?"}), flagCount(a)),
-      h("span", {class: "t2"}, k.name || a.name || a.kind, a.since ? since(a.since, " \u00b7 ") : null),
+      h("div", {class: "t1"}, h("b", {text: nameOf(a)}), flagCount(a)),
+      h("span", {class: "t2"}, (a.label ? a.project + " \u00b7 " : "") + (k.name || a.name || a.kind), a.since ? since(a.since, " \u00b7 ") : null),
       saying(a, "t3"));
   }
 
@@ -1571,9 +1665,9 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     const k = kindOf(a.kind);
     d.el.className = "desk st-" + a.status;
     d.el.setAttribute("aria-label", spoken(a));
-    d.el.title = (k.name || a.kind) + " \u00b7 pid " + a.pid;
+    d.el.title = (a.label ? a.project + " \u00b7 " : "") + (k.name || a.kind) + " \u00b7 pid " + a.pid;
     pose(d.who, a, 72);
-    const key = JSON.stringify([a.project, a.since, a.status, a.doing, a.tool, a.what, a.flags, worst(a)]);
+    const key = JSON.stringify([nameOf(a), a.since, a.status, a.doing, a.tool, a.what, a.flags, worst(a)]);
     if (d.key === key) return;
     d.key = key;
     // Asleep, or nothing to tell: no bubble, but its room is kept so the desks line up.
@@ -1582,7 +1676,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     d.bubble.textContent = "";
     if (!quiet) d.bubble.append(saying(a, "said"));
     d.plate.textContent = "";
-    put(d.plate, h("b", {text: a.project || "?"}),
+    put(d.plate, h("b", {text: nameOf(a)}),
       h("span", null, h("span", {class: "sl"}, cap(LABEL[a.status] || a.status), a.since ? since(a.since, " \u00b7 ") : null), flagCount(a)));
   }
 
@@ -1643,10 +1737,10 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     r.el.setAttribute("aria-label", spoken(a));
     r.el.title = "Started " + ago(a.started) + " ago" + (a.since ? ", " + LABEL[a.status] + " for " + ago(a.since) : "");
     pose(r.ava, a, 28, true);
-    const key = JSON.stringify([a.project, a.kind, a.status, a.since]);
+    const key = JSON.stringify([nameOf(a), a.kind, a.status, a.since]);
     if (r.key !== key) {
       r.key = key;
-      r.name.textContent = a.project || "?";
+      r.name.textContent = nameOf(a);
       r.sub.textContent = "";
       put(r.sub, h("span", {class: "kn", text: (k.name || a.kind) + " \u00b7 "}), cap(LABEL[a.status] || a.status), a.since ? since(a.since, " \u00b7 ") : null);
     }
@@ -1668,18 +1762,29 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
   // ---- The agent's panel ----
 
   const P = {pid: null, tab: "session", d: null, dtext: "", stext: "", dtimer: 0, stimer: 0, open: new Set(), pushed: false, wrap: load("ab-wrap") === "1", term: null,
-    drafts: new Map(), sending: false, note: "", noteKind: null, noteTimer: 0,
+    drafts: new Map(), sending: false, note: "", noteKind: null, noteTimer: 0, naming: false,
     // The terminal: lines of scrollback asked for, whether it is held still to be read, whether
     // there is more to ask for, and how many lines it showed last.
-    history: 0, reading: false, more: true, lines: 0};
+    history: 0, reading: false, more: true, lines: 0,
+    // The agent's own prompt, while it shows one: as last read, the choices in it, when it was
+    // read (0: not yet), and when it was answered from here.
+    asktext: "", prompt: null, asked: 0, atimer: 0, aloading: false, answering: false, answered: 0};
 
   function route() {
+    if (location.hash === "#master" && STATE && STATE.master) {
+      if (P.pid != null) closePanel();
+      openMaster();
+      return;
+    }
+    closeMaster();
     const m = /^#a(\d+)$/.exec(location.hash);
     if (m) openPanel(Number(m[1]));
     else if (P.pid != null) closePanel();
   }
+  // An agent's panel and the master's each have an address of their own.
+  const sheet = (url) => /#(a\d+|master)$/.test(url);
   window.addEventListener("hashchange", (e) => {
-    const was = /#a\d+$/.test(e.oldURL), is = /#a\d+$/.test(e.newURL);
+    const was = sheet(e.oldURL), is = sheet(e.newURL);
     if (is && !was) P.pushed = true;
     if (!is) P.pushed = false;
     route();
@@ -1688,18 +1793,21 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
   // phone's back button and this one agree.
   function close() {
     if (P.pushed) history.back();
-    else { history.replaceState(null, "", location.pathname + location.search); closePanel(); }
+    else { history.replaceState(null, "", location.pathname + location.search); closePanel(); closeMaster(); }
   }
   // Another agent's panel, without adding to the history.
   const goTo = (pid) => location.replace("#a" + pid);
 
   function openPanel(pid) {
     if (P.pid !== pid) {
-      clearTimeout(P.dtimer); clearTimeout(P.stimer);
-      Object.assign(P, {pid, d: null, dtext: "", stext: "", open: new Set(), term: null, history: 0, reading: false, more: true, lines: 0});
+      clearTimeout(P.dtimer); clearTimeout(P.stimer); clearTimeout(P.atimer);
+      Object.assign(P, {pid, d: null, dtext: "", stext: "", open: new Set(), term: null, history: 0, reading: false, more: true, lines: 0,
+        naming: false, asktext: "", prompt: null, asked: 0, atimer: 0, answering: false, answered: 0});
       $("tab-session").textContent = "";
       $("tab-term").textContent = "";
       $("pbody").scrollTop = 0;
+      $("phead").dataset.key = "";
+      showPrompt(null);
       const a = STATE && STATE.agents.find((x) => x.pid === pid);
       head(a || {pid, kind: "", project: "pid " + pid, status: "running"});
       $("tab-session").append(h("div", {class: "loading", text: "Loading\u2026"}));
@@ -1717,8 +1825,10 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
   }
 
   function closePanel() {
-    clearTimeout(P.dtimer); clearTimeout(P.stimer);
+    clearTimeout(P.dtimer); clearTimeout(P.stimer); clearTimeout(P.atimer);
     P.pid = null;
+    P.naming = false;
+    P.atimer = 0;
     // Puts the phone's keyboard away with it.
     if ($("panel").contains(document.activeElement)) document.activeElement.blur();
     $("panel").classList.remove("show");
@@ -1780,18 +1890,75 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     const k = kindOf(a.kind);
     const box = $("phead");
     const version = a.session && a.session.version;
-    const key = JSON.stringify([a.pid, a.kind, a.status, a.project, a.since, version]);
-    if (box.dataset.key === key) return;
+    // Naming it changes the server's files: only where the page may change things.
+    const canName = !!(STATE && STATE.send && !expired && a.kind);
+    const key = JSON.stringify([a.pid, a.kind, a.status, nameOf(a), a.project, a.since, version, canName]);
+    // Not while it is being renamed: the box would go from under the typing.
+    if (box.dataset.key === key || P.naming) return;
     box.dataset.key = key;
     box.className = "phead st-" + a.status;
     box.textContent = "";
+    const rename = canName
+      ? h("button", {type: "button", class: "rename", title: "Rename", "aria-label": "Rename this agent", on: {click: () => editName(a)}}, icon("pencil"))
+      : null;
     box.append(
       h("div", {class: "art"}, avatar(a.kind, a.status, a.doing, 64, a.pid)),
       h("div", {class: "pt"},
-        h("h2", {id: "p-title", text: a.project || "?"}),
-        h("div", {class: "sub"}, h("span", {class: "kind", text: (k.name || a.kind || "agent") + (version ? " " + version : "")}), h("span", {text: "pid " + a.pid})),
+        h("div", {class: "tt"}, h("h2", {id: "p-title", text: nameOf(a)}), rename),
+        h("div", {class: "sub"}, h("span", {class: "kind", text: (k.name || a.kind || "agent") + (version ? " " + version : "")}),
+          a.label ? h("span", {text: a.project}) : null, h("span", {text: "pid " + a.pid})),
         h("div", {class: "hb"}, tag(a), a.since ? since(a.since, "for ") : null)),
       h("button", {type: "button", class: "x", "aria-label": "Close", on: {click: close}}, icon("x")));
+  }
+
+  // The name in the panel's head becomes a box to type a new one in; empty goes back to the
+  // project's name.
+  function editName(a) {
+    const tt = $("phead").querySelector(".tt");
+    if (!tt || P.naming) return;
+    P.naming = true;
+    const pid = a.pid;
+    const input = h("input", {type: "text", maxlength: "60", value: a.label || "", placeholder: a.project || "Name",
+      "aria-label": "Name for this agent", autocomplete: "off", enterkeyhint: "done"});
+    const save = h("button", {type: "button", class: "save", text: "Save"});
+    const cancel = h("button", {type: "button", class: "cancel", text: "Cancel"});
+    tt.replaceWith(h("div", {class: "namebox"}, input, save, cancel));
+    input.focus();
+    input.select();
+    const done = () => {
+      P.naming = false;
+      $("phead").dataset.key = "";
+      if (P.pid === pid) head(current() || a);
+    };
+    async function submit() {
+      input.disabled = save.disabled = true;
+      try {
+        const r = await api("/api/agents/" + pid + "/name", {name: input.value});
+        const j = await r.json().catch(() => ({}));
+        if (r.status === 401) { expire(); return; }
+        if (r.ok) {
+          // Shown at once; the next snapshot has it too.
+          for (const x of (STATE && STATE.agents) || []) if (x.pid === pid) x.label = j.name || undefined;
+          if (P.d && P.d.pid === pid) P.d.label = j.name || undefined;
+          if (P.pid === pid) note(j.name ? "Named it \u201c" + j.name + "\u201d" : "It goes by its project's name again", "ok");
+          done();
+          render();
+          return;
+        }
+        if (P.pid === pid) note(j.error ? cap(j.error) : "Couldn't rename it (HTTP " + r.status + ")", "err");
+      } catch (e) {
+        if (P.pid === pid) note("Couldn't reach the server", "err");
+      }
+      input.disabled = save.disabled = false;
+      input.focus();
+    }
+    cancel.addEventListener("click", done);
+    save.addEventListener("click", submit);
+    input.addEventListener("keydown", (e) => {
+      // Escape puts the box away, not the panel.
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(); }
+      else if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); submit(); }
+    });
   }
 
   function gone() {
@@ -1882,7 +2049,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
 
   function agentLink(pid) {
     const a = STATE && STATE.agents.find((x) => x.pid === pid);
-    const label = a ? (a.project || "?") + " \u00b7 " + (kindOf(a.kind).name || a.kind) : "pid " + pid;
+    const label = a ? nameOf(a) + " \u00b7 " + (kindOf(a.kind).name || a.kind) : "pid " + pid;
     return h("a", {class: "alink", href: "#a" + pid, text: label, on: {click: (e) => { e.preventDefault(); goTo(pid); }}});
   }
 
@@ -2098,7 +2265,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
   // Why an agent can't take a prompt now: what `agent-boards send` says too.
   const BUSY = {
     working: "It's working: you can send a prompt once it finishes",
-    input: "It's waiting on its own prompt: answer that in its terminal",
+    input: "It's waiting on its own prompt, and its choices can't be read from here: answer it in its terminal",
   };
 
   // The open agent as last seen.
@@ -2109,20 +2276,133 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
   }
 
   // The prompt box, when the server lets the page send: Send waits while the agent is busy,
-  // but typing ahead is fine.
+  // but typing ahead is fine. An agent waiting on its own prompt gets a button per choice.
   function composer() {
     const box = $("composer");
     const a = current();
     const on = !!(STATE && STATE.send && a && !expired);
     box.hidden = !on;
     $("panel").classList.toggle("composing", on);
+    watchPrompt();
     if (!on) return;
     const ta = $("prompt");
     const busy = BUSY[a.status];
-    ta.placeholder = "Send a prompt to " + (a.project || "this agent");
+    ta.placeholder = "Send a prompt to " + nameOf(a);
     $("sendbtn").disabled = !!busy || P.sending || !ta.value.trim();
-    if (busy) note(busy, "wait");
+    // What it said about an answer just given stays a moment, while the status catches up.
+    if (P.noteKind === "ok" || P.answering) return;
+    let wait = busy;
+    if (a.status === "input") {
+      if (P.prompt) wait = null;
+      else if (!P.asked || recent()) wait = "Reading its prompt\u2026";
+    }
+    if (wait) note(wait, "wait");
     else if (P.noteKind === "wait") note(null);
+  }
+  // Answered from here a moment ago: the status may still say it is waiting.
+  const recent = () => nowS() - P.answered < 8;
+
+  // ---- Answering the agent's own prompt ----
+
+  function wantsAnswer() {
+    const a = current();
+    return !!(STATE && STATE.send && a && a.status === "input" && !expired);
+  }
+
+  // Reads the prompt while the agent shows one, and lets it go once it doesn't.
+  function watchPrompt() {
+    if (!wantsAnswer()) {
+      clearTimeout(P.atimer);
+      P.atimer = 0;
+      if (P.prompt || P.asktext) { P.asktext = ""; P.asked = 0; showPrompt(null); }
+      return;
+    }
+    if (!P.atimer && !P.aloading) loadPrompt();
+  }
+
+  async function loadPrompt() {
+    clearTimeout(P.atimer);
+    P.atimer = 0;
+    const pid = P.pid;
+    if (!wantsAnswer() || P.answering || document.hidden) return;
+    if (!recent()) {
+      P.aloading = true;
+      try {
+        const r = await api("/api/agents/" + pid + "/prompt");
+        if (r.status === 401) { expire(); return; }
+        const text = await r.text();
+        if (P.pid !== pid) return;
+        if (r.ok && !P.answering) {
+          P.asked = nowS();
+          if (text !== P.asktext) { P.asktext = text; showPrompt(JSON.parse(text)); }
+          else composer();
+        }
+      } catch (e) {
+        /* tried again below */
+      } finally {
+        P.aloading = false;
+      }
+    }
+    if (P.pid === pid && wantsAnswer()) P.atimer = setTimeout(loadPrompt, every(2));
+  }
+
+  // The question and a button per choice; nothing when there is no prompt to answer.
+  function showPrompt(j) {
+    const box = $("answer");
+    box.textContent = "";
+    const p = j && j.prompt && j.prompt.choices && j.prompt.choices.length ? j.prompt : null;
+    P.prompt = p;
+    box.hidden = !p;
+    if (p) {
+      box.append(h("div", {class: "q"}, lamp(), h("span", {text: p.question || "It asks you to choose"})));
+      const list = h("div", {class: "choices", role: "group", "aria-label": "Answers"});
+      for (const c of p.choices) {
+        const b = h("button", {type: "button", class: "choice" + (c.selected ? " sel" : ""), title: c.selected ? "Highlighted in its terminal" : null},
+          h("b", {text: c.key}), h("span", {text: c.label}));
+        b.addEventListener("click", () => answer(c));
+        list.append(b);
+      }
+      box.append(list);
+    }
+    if (P.pid != null) composer();
+  }
+
+  async function answer(c) {
+    const pid = P.pid;
+    if (P.answering || pid == null) return;
+    P.answering = true;
+    for (const b of $("answer").querySelectorAll("button")) b.disabled = true;
+    note("Answering \u201c" + c.label + "\u201d\u2026", "wait");
+    let ok = false;
+    try {
+      const r = await api("/api/agents/" + pid + "/answer", {key: c.key, label: c.label});
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 401) { expire(); return; }
+      if (P.pid !== pid) return;
+      ok = r.ok;
+      if (ok) {
+        P.answered = nowS();
+        P.answering = false;
+        P.asktext = "";
+        showPrompt(null);
+        note("Answered \u201c" + (j.label || c.label) + "\u201d", "ok");
+        // Watch it go on.
+        setTimeout(poll, 500);
+        loadDetail();
+      } else {
+        note(j.error ? cap(j.error) : "Couldn't answer (HTTP " + r.status + ")", "err");
+      }
+    } catch (e) {
+      if (P.pid === pid) note("Couldn't reach the server", "err");
+    } finally {
+      P.answering = false;
+      if (P.pid === pid && !ok) {
+        // Read it again: it may have changed, or gone.
+        P.asktext = "";
+        for (const b of $("answer").querySelectorAll("button")) b.disabled = false;
+        loadPrompt();
+      }
+    }
   }
 
   function note(text, kind) {
@@ -2182,6 +2462,205 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     location.reload();
   }
 
+  // ---- The master ----
+
+  // One request at a time: what was asked, the master's answer once it has one, which of the
+  // prompts it proposes are chosen, and what became of those that were sent.
+  const M = {open: false, id: 0, job: null, t0: 0, timer: 0, asking: false, sending: false, chosen: new Set(), note: "", noteKind: null};
+
+  function openMaster() {
+    M.open = true;
+    $("mpanel").classList.add("show");
+    $("scrim").classList.add("show");
+    document.body.classList.add("locked");
+    renderMaster();
+    if (M.job && M.job.state === "thinking") pollJob();
+    // A phone would put its keyboard up over the answer.
+    if (window.matchMedia && matchMedia("(hover: hover)").matches) setTimeout(() => $("mprompt").focus(), 60);
+  }
+
+  function closeMaster() {
+    if (!M.open) return;
+    M.open = false;
+    clearTimeout(M.timer);
+    if ($("mpanel").contains(document.activeElement)) document.activeElement.blur();
+    $("mpanel").classList.remove("show");
+    if (P.pid == null) {
+      $("scrim").classList.remove("show");
+      document.body.classList.remove("locked");
+    }
+  }
+
+  function mnote(text, kind) {
+    M.note = text || "";
+    M.noteKind = text ? kind : null;
+    const n = $("mnote");
+    n.hidden = !text;
+    n.className = "cnote" + (kind ? " " + kind : "");
+    n.textContent = "";
+    if (text) n.append(icon({ok: "check", err: "triangle"}[kind] || "clock"), h("span", {text}));
+  }
+
+  function mcomposer() {
+    const thinking = !!(M.job && M.job.state === "thinking");
+    const ta = $("mprompt");
+    ta.placeholder = thinking ? "The master is on it\u2026" : "Ask, or give work to hand out";
+    $("msend").disabled = thinking || M.asking || expired || !ta.value.trim();
+  }
+
+  function renderMaster() {
+    const box = $("mbody");
+    const top = box.scrollTop;
+    box.textContent = "";
+    mcomposer();
+    const j = M.job;
+    if (!j) {
+      box.append(
+        h("p", {class: "mintro"}, "Ask about the agents, like ", h("q", {text: "which one is stuck?"}), ", or give work to hand out, like ",
+          h("q", {text: "run the tests in web-app"}), "."),
+        h("p", {class: "mintro"}, "It reads what agent-boards sees of each agent and the folders they worked in, then answers. " +
+          "When there is work to do, it proposes a prompt for the agent that should do it, or a new agent in a folder: nothing goes until you choose."));
+      return;
+    }
+    box.append(h("div", {class: "mturn"}, h("div", {class: "who", text: "You"}), h("div", {class: "mtext", text: j.request || ""})));
+    const turn = h("div", {class: "mturn"}, h("div", {class: "who", text: "Master"}));
+    box.append(turn);
+    if (j.state === "thinking") {
+      turn.append(h("div", {class: "mthink"}, h("i", {class: "spinner"}), h("span", null, "Thinking \u00b7 ", since(M.t0))));
+      return;
+    }
+    if (j.state === "failed") {
+      turn.append(h("div", {class: "mtext err", text: cap(j.error || "It couldn't answer")}));
+      return;
+    }
+    const answer = h("div", {class: "mtext"});
+    linkify(answer, j.answer || "");
+    turn.append(answer);
+    const steps = j.steps || [];
+    if (steps.length) {
+      const sent = j.sent;
+      const list = h("div", {class: "list msteps"});
+      steps.forEach((s, i) => {
+        const off = !!s.blocked || !!sent;
+        const check = h("input", {type: "checkbox", "aria-label": "Send this prompt"});
+        check.checked = !s.blocked && (sent ? sent.some((r) => r.step === i) : M.chosen.has(i));
+        check.disabled = off;
+        check.addEventListener("change", () => {
+          if (check.checked) M.chosen.add(i); else M.chosen.delete(i);
+          renderMaster();
+        });
+        list.append(h("label", {class: "mstep" + (off ? " off" : "")}, check,
+          h("div", {class: "mc"},
+            h("div", {class: "to", text: (s.new ? "Start " : "To ") + s.to}),
+            h("div", {class: "pr", text: s.prompt}),
+            s.blocked ? h("div", {class: "no"}, icon("x"), h("span", {text: "Can't send now: " + s.blocked})) : null)));
+      });
+      turn.append(list);
+      if (sent) {
+        turn.append(h("div", {class: "list mres"}, ...sent.map((r) => h("div", {class: "row"},
+          h("span", {class: "si " + (r.ok ? "ok" : "bad")}, icon(r.ok ? "check" : "x")),
+          h("div", {class: "rc"}, h("div", {class: "rs", text: cap(r.text)}))))));
+      } else {
+        const n = [...M.chosen].filter((i) => i < steps.length && !steps[i].blocked).length;
+        const go = h("button", {type: "button", class: "primary", text: M.sending ? "Sending\u2026" : n ? "Send " + plural(n, "prompt", "prompts") : "Choose what to send"});
+        go.disabled = !n || M.sending;
+        go.addEventListener("click", sendSteps);
+        turn.append(h("div", {class: "mgo"}, go));
+      }
+    }
+    box.scrollTop = top;
+  }
+
+  async function ask() {
+    const ta = $("mprompt");
+    const request = ta.value.trim();
+    if (!request || M.asking || (M.job && M.job.state === "thinking")) return;
+    M.asking = true;
+    mcomposer();
+    try {
+      const r = await api("/api/master", {request});
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 401) { expire(); return; }
+      if (r.ok && j.id) {
+        ta.value = "";
+        mautosize();
+        M.id = j.id;
+        M.job = {state: "thinking", request};
+        M.t0 = nowS();
+        M.chosen = new Set();
+        mnote(null);
+        renderMaster();
+        clearTimeout(M.timer);
+        M.timer = setTimeout(pollJob, 1500);
+      } else {
+        mnote(j.error ? cap(j.error) : "Couldn't ask (HTTP " + r.status + ")", "err");
+      }
+    } catch (e) {
+      mnote("Couldn't reach the server", "err");
+    } finally {
+      M.asking = false;
+      mcomposer();
+    }
+  }
+
+  async function pollJob() {
+    clearTimeout(M.timer);
+    const id = M.id;
+    if (!id || !M.open || expired) return;
+    try {
+      const r = await api("/api/master/" + id);
+      if (r.status === 401) { expire(); return; }
+      const j = await r.json().catch(() => null);
+      if (M.id !== id) return;
+      if (r.ok && j) {
+        const was = M.job && M.job.state;
+        M.job = j;
+        M.t0 = nowS() - (j.secs || 0);
+        // Every prompt that can go is chosen, to begin with.
+        if (was !== "done" && j.state === "done") M.chosen = new Set((j.steps || []).map((s, i) => (s.blocked ? -1 : i)).filter((i) => i >= 0));
+        renderMaster();
+      } else if (r.status === 404) {
+        M.job = {state: "failed", request: M.job ? M.job.request : "", error: "The server no longer has this request (it may have restarted): ask again"};
+        renderMaster();
+        return;
+      }
+    } catch (e) { /* tried again below */ }
+    if (M.id === id && M.open && M.job && M.job.state === "thinking" && !document.hidden) M.timer = setTimeout(pollJob, 1500);
+  }
+
+  async function sendSteps() {
+    const id = M.id;
+    const steps = [...M.chosen].sort((a, b) => a - b);
+    if (!id || !steps.length || M.sending) return;
+    M.sending = true;
+    renderMaster();
+    try {
+      const r = await api("/api/master/" + id + "/send", {steps});
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 401) { expire(); return; }
+      if (M.id !== id) return;
+      if (r.ok) {
+        M.job.sent = j.results || [];
+        const bad = M.job.sent.filter((x) => !x.ok).length;
+        mnote(bad ? plural(bad, "prompt", "prompts") + " couldn't be sent" : "Sent", bad ? "err" : "ok");
+        setTimeout(poll, 500);
+      } else {
+        mnote(j.error ? cap(j.error) : "Couldn't send (HTTP " + r.status + ")", "err");
+      }
+    } catch (e) {
+      mnote("Couldn't reach the server", "err");
+    } finally {
+      M.sending = false;
+      if (M.id === id) renderMaster();
+    }
+  }
+
+  function mautosize() {
+    const ta = $("mprompt");
+    ta.style.height = "";
+    ta.style.height = Math.max(44, Math.min(ta.scrollHeight + 2, 152)) + "px";
+  }
+
   // ---- Start ----
 
   function setView(v) {
@@ -2204,7 +2683,15 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => setTab(b.dataset.tab));
     $("scrim").addEventListener("click", close);
     $("pbody").addEventListener("scroll", onScroll, {passive: true});
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && P.pid != null) close(); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && (P.pid != null || M.open)) close(); });
+    $("masterbtn").addEventListener("click", () => { if (!M.open) location.hash = "#master"; });
+    $("mclose").addEventListener("click", close);
+    const mta = $("mprompt");
+    mta.addEventListener("input", () => { mautosize(); mcomposer(); });
+    mta.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); ask(); }
+    });
+    $("mcomposer").addEventListener("submit", (e) => { e.preventDefault(); ask(); });
     const ta = $("prompt");
     ta.addEventListener("input", () => {
       if (P.pid != null) P.drafts.set(P.pid, ta.value);
@@ -2227,9 +2714,10 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
       resizing = setTimeout(() => { if (view === "graph" && STATE) renderGraph(STATE.agents); }, 120);
     });
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) { clearTimeout(pollTimer); clearTimeout(P.dtimer); clearTimeout(P.stimer); return; }
+      if (document.hidden) { clearTimeout(pollTimer); clearTimeout(P.dtimer); clearTimeout(P.stimer); clearTimeout(P.atimer); P.atimer = 0; clearTimeout(M.timer); return; }
       poll();
       if (P.pid != null) { loadDetail(); if (P.tab === "term") loadScreen(); }
+      if (M.open && M.job && M.job.state === "thinking") pollJob();
     });
     try {
       const r = await api("/api/sprites");

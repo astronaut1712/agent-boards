@@ -295,6 +295,9 @@ pub struct Agent {
     pub detail: Option<String>,
     pub cwd: Option<PathBuf>,
     pub project: String,
+    /// The name it was given (`names.json`); shown instead of the project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub command: String,
     pub started_at: DateTime<Utc>,
     /// CPU % summed over the agent's process tree.
@@ -317,6 +320,11 @@ pub struct Agent {
 }
 
 impl Agent {
+    /// What to call it: the name it was given, else its project.
+    pub fn name(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.project)
+    }
+
     pub fn last_activity(&self) -> Option<DateTime<Utc>> {
         self.session.as_ref().and_then(|s| s.last_activity)
     }

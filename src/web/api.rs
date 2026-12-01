@@ -13,8 +13,10 @@ use serde::Serialize;
 use unicode_width::UnicodeWidthChar;
 
 use crate::ansi;
+use crate::answer;
 use crate::collector::Snapshot;
 use crate::guard::{Check, Level};
+use crate::master::{Plan, Target};
 use crate::model::{Agent, AgentKind, Status, SubAgent};
 use crate::output::{self, StreamAgent};
 use crate::sprites;
@@ -51,6 +53,8 @@ pub struct Caps {
     pub send: bool,
     /// Signed in with the password: the page offers to sign out.
     pub login: bool,
+    /// The page may ask the master (`--send`, with Claude Code or Codex installed).
+    pub master: bool,
     /// How often the page asks again, in seconds: less often through the tunnel, where the
     /// phone is likely on mobile data.
     pub poll: u32,
@@ -143,6 +147,107 @@ pub fn state(snapshot: Option<&Snapshot>, caps: Caps) -> String {
 /// A prompt was typed into `pane`.
 pub fn sent(pane: &str) -> String {
     json(&serde_json::json!({ "ok": true, "pane": pane }))
+}
+
+/// `/api/agents/<pid>/prompt`: the prompt the agent shows, its question and choices masked, or
+/// `null`.
+pub fn prompt(prompt: Option<&answer::Prompt>, pane: Option<&str>) -> String {
+    let prompt = prompt.map(|p| answer::Prompt {
+        question: p.question.as_deref().map(util::redact),
+        choices: p
+            .choices
+            .iter()
+            .map(|c| answer::Choice {
+                key: c.key.clone(),
+                label: util::redact(&c.label),
+                selected: c.selected,
+            })
+            .collect(),
+        style: p.style,
+    });
+    json(&serde_json::json!({ "prompt": prompt, "pane": pane }))
+}
+
+/// No prompt could be read, and why.
+pub fn prompt_error(msg: &str) -> String {
+    json(&serde_json::json!({ "prompt": null, "error": util::one_line(msg, 300) }))
+}
+
+/// The prompt was answered with the choice labeled `label`.
+pub fn answered(label: &str, pane: &str) -> String {
+    json(&serde_json::json!({ "ok": true, "label": util::redact(label), "pane": pane }))
+}
+
+/// The agent has this name now, or none.
+pub fn named(name: Option<&str>) -> String {
+    json(&serde_json::json!({ "ok": true, "name": name }))
+}
+
+/// A request to the master is on its way.
+pub fn job_started(id: u64) -> String {
+    json(&serde_json::json!({ "id": id }))
+}
+
+/// What became of one of the master's prompts.
+#[derive(Debug, Clone, Serialize)]
+pub struct Sent {
+    /// Its place in the answer.
+    pub step: usize,
+    pub ok: bool,
+    /// What was done, or what went wrong.
+    pub text: String,
+}
+
+/// `/api/master/<id>`: thinking, or the master's answer and the prompts it proposes, or why it
+/// couldn't answer; and what became of the prompts once they were sent.
+pub fn job(
+    id: u64,
+    request: &str,
+    took: std::time::Duration,
+    result: Option<Result<&Plan, &String>>,
+    sent: Option<&[Sent]>,
+) -> String {
+    #[derive(Serialize)]
+    struct Step {
+        to: String,
+        /// A new agent, started for it.
+        new: bool,
+        prompt: String,
+        blocked: Option<String>,
+    }
+    let (state, answer, steps, error) = match result {
+        None => ("thinking", None, Vec::new(), None),
+        Some(Ok(plan)) => (
+            "done",
+            Some(masked(&plan.answer)),
+            plan.steps
+                .iter()
+                .map(|s| Step {
+                    to: s.to.describe(),
+                    new: matches!(s.to, Target::New { .. }),
+                    prompt: masked(&s.prompt),
+                    blocked: s.blocked.as_deref().map(|b| util::one_line(b, 300)),
+                })
+                .collect(),
+            None,
+        ),
+        Some(Err(e)) => ("failed", None, Vec::new(), Some(util::one_line(e, 400))),
+    };
+    json(&serde_json::json!({
+        "id": id,
+        "state": state,
+        "secs": took.as_secs(),
+        "request": masked(request),
+        "answer": answer,
+        "steps": steps,
+        "error": error,
+        "sent": sent,
+    }))
+}
+
+/// What became of the master's prompts that were sent.
+pub fn sent_steps(results: &[Sent]) -> String {
+    json(&serde_json::json!({ "results": results }))
 }
 
 #[derive(Serialize)]

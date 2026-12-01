@@ -502,3 +502,62 @@ pub fn open_url(url: &str) -> anyhow::Result<()> {
     });
     Ok(())
 }
+
+/// Puts text on the clipboard and says whose: this machine's (pbcopy, wl-copy, xclip or xsel),
+/// else, over SSH or without those, tmux's and the terminal's, or the terminal's alone with an
+/// OSC 52 escape (which most terminals take).
+pub fn copy(text: &str) -> anyhow::Result<&'static str> {
+    use std::io::Write;
+    let has = |var: &str| std::env::var_os(var).is_some_and(|v| !v.is_empty());
+    let remote = has("SSH_CONNECTION") || has("SSH_TTY");
+    if !remote {
+        let tools: Vec<(&str, &[&str])> = if cfg!(target_os = "macos") {
+            vec![("pbcopy", &[])]
+        } else {
+            let mut t: Vec<(&str, &[&str])> = Vec::new();
+            if has("WAYLAND_DISPLAY") {
+                t.push(("wl-copy", &[]));
+            }
+            if has("DISPLAY") {
+                t.push(("xclip", &["-selection", "clipboard"]));
+                t.push(("xsel", &["--clipboard", "--input"]));
+            }
+            t
+        };
+        if tools
+            .iter()
+            .any(|(program, args)| pipe(program, args, text))
+        {
+            return Ok("the clipboard");
+        }
+    }
+    // tmux keeps an application's OSC 52 to itself unless told otherwise; `load-buffer -w`
+    // passes it on to the terminal.
+    if has("TMUX") && pipe("tmux", &["load-buffer", "-w", "-"], text) {
+        return Ok("tmux and the terminal's clipboard");
+    }
+    let mut out = std::io::stdout().lock();
+    out.write_all(format!("\x1b]52;c;{}\x07", crate::jira::base64(text.as_bytes())).as_bytes())?;
+    out.flush()?;
+    Ok("the terminal's clipboard")
+}
+
+/// Runs `program` with `text` on its stdin; says whether it worked.
+fn pipe(program: &str, args: &[&str], text: &str) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let wrote = child
+        .stdin
+        .take()
+        .is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
+    child.wait().is_ok_and(|s| s.success()) && wrote
+}

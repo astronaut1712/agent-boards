@@ -7,6 +7,8 @@
 use std::io::{BufRead, BufReader, Read};
 use std::net::{ToSocketAddrs, UdpSocket};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -20,6 +22,8 @@ pub struct Tunnel {
     child: Child,
     /// The watcher's input: closing it stops the tunnel.
     watch: Option<ChildStdin>,
+    /// Set when it is closed on purpose: then its stopping is no news.
+    closed: Arc<AtomicBool>,
 }
 
 impl Tunnel {
@@ -31,6 +35,7 @@ impl Tunnel {
 
 impl Drop for Tunnel {
     fn drop(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
         drop(self.watch.take());
         let _ = self.child.wait();
     }
@@ -48,8 +53,9 @@ const UNCHECKED: Duration = Duration::from_secs(12);
 /// so asking them early does no harm.
 const NAME_SERVERS: [&str; 2] = ["kevin.ns.cloudflare.com:53", "marjory.ns.cloudflare.com:53"];
 
-/// Opens a quick tunnel to the server on `port`, and waits until its address answers.
-pub fn start(port: u16) -> Result<Tunnel> {
+/// Opens a quick tunnel to the server on `port`, and waits until its address answers. What
+/// goes wrong with it later goes to `log`.
+pub fn start(port: u16, log: Box<dyn Fn(String) + Send>) -> Result<Tunnel> {
     let path = util::which("cloudflared").ok_or_else(|| {
         anyhow!("--tunnel needs cloudflared: `brew install cloudflared` (no account needed)")
     })?;
@@ -99,6 +105,7 @@ wait "$tunnel""#;
         url: String::new(),
         watch: child.stdin.take(),
         child,
+        closed: Arc::new(AtomicBool::new(false)),
     };
 
     // The address comes first; it answers once a connection to Cloudflare is registered.
@@ -147,13 +154,19 @@ wait "$tunnel""#;
         }
     }
     // From here on its log only matters when something goes wrong.
+    let closed = Arc::clone(&tunnel.closed);
     std::thread::spawn(move || {
         for line in rx {
-            if let Some(p) = trouble(&line) {
-                eprintln!("tunnel: {p}");
+            if let Some(p) = trouble(&line).filter(|_| !closed.load(Ordering::SeqCst)) {
+                log(format!("tunnel: {p}"));
             }
         }
-        eprintln!("tunnel: cloudflared stopped; the page can't be reached from the internet now");
+        if !closed.load(Ordering::SeqCst) {
+            log(
+                "tunnel: cloudflared stopped; the page can't be reached from the internet now"
+                    .into(),
+            );
+        }
     });
     Ok(tunnel)
 }

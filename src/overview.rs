@@ -314,7 +314,7 @@ fn lanes(buf: &mut Buffer, area: Rect, o: &Overview, t: f64, targets: &mut Vec<(
             1,
             Style::new().fg(sc.c()).bg(bg.c()),
         ) + 1;
-        let name = util::truncate(&a.project, usize::from(LABEL_W - 3));
+        let name = util::truncate(a.name(), usize::from(LABEL_W - 3));
         let style = Style::new()
             .fg(theme::agent(a.kind).c())
             .bg(bg.c())
@@ -562,7 +562,7 @@ fn waiting(buf: &mut Buffer, area: Rect, o: &Overview, targets: &mut Vec<(Rect, 
         let style = Style::new()
             .fg(theme::agent(a.kind).c())
             .add_modifier(Modifier::BOLD);
-        let name = util::truncate(&a.project, 16);
+        let name = util::truncate(a.name(), 16);
         let x = put(buf, x, y, &name, end.saturating_sub(x), style) + 1;
         let ago = since(a)
             .map(|t| util::fmt_duration(now - t))

@@ -28,6 +28,9 @@ pub(crate) struct StreamAgent<'a> {
     kind: AgentKind,
     name: &'static str,
     project: &'a str,
+    /// The name it was given, when it was given one: shown instead of `project`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<&'a str>,
     status: Status,
     /// `thinking` or `tool` while working, when the logs tell.
     doing: Option<&'static str>,
@@ -83,6 +86,7 @@ pub(crate) fn stream_agent(a: &Agent) -> StreamAgent<'_> {
         kind: a.kind,
         name: a.kind.display_name(),
         project: &a.project,
+        label: a.label.as_deref(),
         status: a.status,
         doing: kind,
         tool,
@@ -155,7 +159,7 @@ pub fn print_table(snapshot: &Snapshot, sort: Sort) -> Result<()> {
     view::sort(&mut agents, sort);
 
     const HEADERS: [&str; 11] = [
-        "STATUS", "AGENT", "PROJECT", "LAST", "MODEL", "CTX", "UP", "CPU", "MEM", "PID", "ACTIVITY",
+        "STATUS", "AGENT", "NAME", "LAST", "MODEL", "CTX", "UP", "CPU", "MEM", "PID", "ACTIVITY",
     ];
     let rows: Vec<(Status, [String; 11])> = agents
         .iter()
@@ -165,7 +169,7 @@ pub fn print_table(snapshot: &Snapshot, sort: Sort) -> Result<()> {
                 [
                     format!("{} {}", a.status.symbol(), a.status.label()),
                     a.kind.label().to_owned(),
-                    util::truncate(&a.project, 28),
+                    util::truncate(a.name(), 28),
                     view::last_cell(a, now),
                     util::truncate(&view::model_cell(a), 22),
                     view::ctx_cell(a),
@@ -278,7 +282,7 @@ pub fn print_guard(snapshot: &Snapshot) -> Result<()> {
                     format!(
                         "{} · {} · {}",
                         a.kind.label(),
-                        util::truncate(&a.project, 24),
+                        util::truncate(a.name(), 24),
                         a.pid
                     ),
                     f.check.label().to_owned(),

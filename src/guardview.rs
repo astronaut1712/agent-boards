@@ -131,7 +131,7 @@ impl Popup {
                     format!("  {} ", a.kind.label()),
                     bold(on_bg(theme::agent(a.kind))),
                 ),
-                (a.project.clone(), if on { bold(text) } else { text }),
+                (a.name().to_owned(), if on { bold(text) } else { text }),
                 (
                     format!("  {}", f.why),
                     bold(on_bg(if on { theme::TEXT } else { c })),

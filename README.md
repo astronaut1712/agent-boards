@@ -12,7 +12,8 @@ agent CLIs as processes. Besides watching, it can:
   sub-agents
 - chart each provider's token use over the last 24 hours, 7 days and 30 days
 - type a prompt into an agent that waits, answer its permission prompt, zoom into its
-  terminal tab, or start a new agent in a new tab
+  terminal tab (scroll back, select and copy), jump to that tab, give an agent a name, or
+  start a new agent in a new tab
 - ask a master about all the agents at once, in your own words, and have it hand work to
   the agent that should do it
 - flag agents that overstep: running without approvals or a sandbox, writing outside their
@@ -20,9 +21,10 @@ agent CLIs as processes. Besides watching, it can:
 - list your Jira tickets with the folder and agent that fit each, and hand them out by hand
   or with autopilot
 - put the agents in the MacBook notch, with buttons on its notifications (macOS)
-- watch the agents from a phone: `serve` starts a web view, as cards or a graph, with each
-  agent's session a tap away, and prints a QR code to open it; with a password it can also
-  send prompts and be reached from the internet through a tunnel
+- watch the agents from a phone: `serve` (or `w` in the dashboard) starts a web view, as
+  cards, a board, an office, a graph or a timeline, with each agent's session a tap away, and
+  shows a QR code to open it; with a password it can also send prompts, answer permission
+  prompts, name agents, ask the master and be reached from the internet through a tunnel
 
 ## Install
 
@@ -144,18 +146,22 @@ agent-boards -s recent          # sort: attention (default), recent, agent, proj
 agent-boards -i 1000            # refresh every second (default: 1500 ms)
 ```
 
-Dashboard keys: arrows or `h/j/k/l` move between agents, `p` types a prompt for the selected
+Dashboard keys: `h` (or `?`) shows every key, and what the marks on screen mean, with the
+keys of the view it is pressed in first (the board, a zoomed tab, the web view, Jira). Arrows
+(or `j`, `k`, `l`) move between agents, `p` types a prompt for the selected
 agent, `m` asks the master, `!` lists what the guard flagged, `z` (or space) zooms into the
-agent's tab, `n` starts a new agent, `t` opens Jira, `v` (or `tab`) cycles board → graph →
-table, `enter` toggles the details pane, `s` cycles the sort, `f` cycles the agent filter, `a`
-switches the mascots (classic, bots, blobs or critters, remembered for next time), `r`
-refreshes now, `q` quits. The Jira view has keys of its own, listed in its footer (see
-[Jira](#jira-suggesting-and-assigning-tickets)).
+agent's tab, `o` jumps to that tab in its terminal, `e` gives the agent a name, `w` serves
+the web view and shows its QR code, `n` starts a new agent, `t` opens Jira, `v` (or `tab`)
+cycles board → graph → table, `enter` toggles the details pane, `s` cycles the sort, `f`
+cycles the agent filter, `a` switches the mascots (classic, bots, blobs or critters,
+remembered for next time), `r` refreshes now, `q` quits. The Jira view has keys of its own,
+listed in its footer (see [Jira](#jira-suggesting-and-assigning-tickets)).
 
 The mouse works too: click a card, a table row, or a session or provider in the graph to
 select it, and scroll to move the selection. Web links (`https://…`) in the details pane and
-in a zoomed tab are underlined, and a click opens them in the browser. While agent-boards has
-the mouse, hold `Shift` (`Option` in iTerm2) to select text in the terminal.
+in a zoomed tab are underlined, and a click opens them in the browser. In a zoomed tab, drag
+to select text and it is copied; elsewhere, while agent-boards has the mouse, hold `Shift`
+(`Option` in iTerm2) to select text in the terminal.
 
 The board uses 24-bit color when the terminal advertises it (`COLORTERM=truecolor`, iTerm2,
 WezTerm, Ghostty, kitty, VS Code, ...) and falls back to the 256-color palette otherwise.
@@ -305,10 +311,37 @@ agent-boards new --list                             # agents and recent folders,
 
 Press `z` (or space) on an agent to see its terminal tab enlarged and live, colors and all,
 as it reads a few times a second (WezTerm's `cli get-text`, tmux's `capture-pane`). `←`/`→`
-switch to the other agents, `p` types a prompt to it, `enter` jumps to the real tab and `esc`
-closes. A click on a web link opens it: one written out in the text (joined again when the
-tab wrapped it), or a hyperlink the agent printed behind a label. Links to files aren't
-opened. It works for agents running in WezTerm or tmux, or started with `agent-boards run`.
+switch to the other agents, `p` types a prompt to it, `e` names it, `enter` (or `o`) jumps to
+the real tab and `esc` closes. It works for agents running in WezTerm or tmux, or started
+with `agent-boards run`.
+
+- **scroll back**: the wheel, `↑`/`↓` (`k`/`j`), `PgUp`/`PgDn` and `g` (the top) go back
+  through what the tab printed, reading its scrollback 500 lines at a time up to 3,000.
+  Scrolled up, the view holds still to be read and says how far back it is; `G` or `End`, or
+  scrolling back down to the end, follows the output again
+- **select and copy**: drag across the text to select it (it holds still meanwhile); letting
+  go copies it, and `y` copies it again, or copies what is in view when nothing is selected.
+  `esc` clears the selection. It goes to the clipboard (`pbcopy`, `wl-copy`, `xclip` or
+  `xsel`), or, over SSH, to your own terminal's with an OSC 52 escape (through tmux's
+  `load-buffer -w` inside tmux)
+- **links**: a click on a web link opens it: one written out in the text (joined again when
+  the tab wrapped it), or a hyperlink the agent printed behind a label. Links to files aren't
+  opened
+
+`o` on the board, graph or table jumps straight to the selected agent's tab, without zooming
+in first: the tmux window or WezTerm tab comes to the front (with `agent-boards run`, its
+terminal app).
+
+## Naming an agent
+
+Agents go by their project's folder name, which doesn't tell two agents in the same folder
+apart. `e` on the dashboard (or the pencil on the agent's web page) gives the selected one a
+name of its own, shown wherever the project name was, with the folder next to it where there
+is room. An empty name goes back to the folder's. The name belongs to that process: it is
+kept in `~/.config/agent-boards/names.json` under its pid and start time, so an agent started
+later doesn't inherit it, even with a reused pid, while `/clear` and new sessions in the same
+process keep it. Names of processes started more than 30 days ago are dropped. The master
+sees the names too, so a request can say which agent it means by name.
 
 ## Sending a prompt
 
@@ -356,7 +389,7 @@ When an agent shows its own permission prompt or question (status `input`), `ans
 the choices off its screen and picks one the way you would: it moves the highlight with the
 arrow keys and presses Enter only once the screen shows the highlight on that choice, so a
 prompt that doesn't react gets no Enter. Lists without a highlight get the choice's number;
-`[y/n/t]` prompts get the letter and Enter. The notch's buttons use it.
+`[y/n/t]` prompts get the letter and Enter. The notch's buttons and the web view use it.
 
 ```sh
 agent-boards answer 25085          # Do you want to proceed?  ❯ 1 Yes  2 Yes, and don't ask…  3 No…
@@ -689,6 +722,16 @@ In any of them:
   Enter pressed, as `agent-boards send` does. It waits while the agent is working or
   showing its own prompt (you can type ahead), and with `--screen` the page then shows the
   terminal so you see the agent take it
+- **answer its prompt** with `--send`: when the agent waits on a permission prompt or a
+  question, its page shows the question and a button per choice, read off its screen, and a
+  tap picks that choice as `agent-boards answer` does. A choice is picked only while the
+  prompt the agent shows is still the one the page showed
+- **name it** with `--send`: the pencil next to its name (see
+  [Naming an agent](#naming-an-agent))
+- **ask the master** with `--send`: the button at the top opens a page to type a request
+  in, as `m` does on the dashboard. The answer comes back on the page (the master takes a
+  while; the page waits for it), with the prompts it proposes, each with a checkbox; nothing
+  is sent until you tap Send. It needs Claude Code or Codex installed, as the master does
 
 ```sh
 agent-boards serve                 # on the local network, port 8787
@@ -699,10 +742,17 @@ agent-boards serve --open          # also open it in a browser here
 agent-boards serve --no-qr         # just print the link
 
 agent-boards serve password        # set the password the page asks for (--clear removes it)
-agent-boards serve --send          # let the page send prompts (needs the password)
+agent-boards serve --send          # let the page send, answer, name and ask (needs the password)
 agent-boards serve --tunnel        # also from the internet (needs the password)
 agent-boards serve --tunnel --send --screen   # all of it, from anywhere
 ```
+
+From the dashboard, `w` serves the same page without leaving it, and shows the QR code and
+the link over the board, on port 8787 or the next free one. With a password set it works as
+`serve --send --screen`, and `t` there opens a tunnel (see below); without one it only reads
+and shows no terminals. `c` copies the link, `o` opens it here, `esc` puts the QR away while
+the page is still served (the header says `◉ web`), and `x` stops serving. What the server
+logs (sign-ins, prompts sent from the page) shows in the footer.
 
 ### Password
 
@@ -732,8 +782,8 @@ shape; the page reads `/api/...`). What it shows is masked the way the dashboard
 credential-looking values are hidden in every line, including links' addresses, and a prompt
 or reply is cut after 6,000 characters. The terminal view is off unless you pass `--screen`,
 because a terminal can show things the masking misses (a file printed in full, say). It
-shows, and types into, only the agents in the list. Prompts sent from the page are logged by
-length and agent, never their text.
+shows, and types into, only the agents in the list. Prompts sent from the page, and requests
+to the master, are logged by length and agent, never their text.
 
 By default it binds every interface so a phone can reach it, so **anyone who can reach this
 machine on that port can try to get in**: with the link's token, or the password. Share the
@@ -844,7 +894,8 @@ never taken for the main session of its parent's process.
 
 Watching is read-only: agent-boards reads the process list and the agents' session files,
 and changes neither. The only files it writes are its record of the Jira tickets it handed
-out (`~/.config/agent-boards/assignments.json`), the guard's settings when you run
+out (`~/.config/agent-boards/assignments.json`), the names you give agents
+(`~/.config/agent-boards/names.json`), the guard's settings when you run
 `agent-boards guard init`, and the socket of an `agent-boards run` while its agent runs. It
 types into an agent's terminal only when you
 ask it to (a prompt, an answer to a prompt, a ticket you hand over, a prompt from the master

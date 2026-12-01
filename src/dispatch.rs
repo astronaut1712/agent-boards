@@ -206,7 +206,7 @@ pub fn plan(
             let working = agents
                 .iter()
                 .find(|a| mentions(a, &t.key))
-                .map(|a| (a.pid, format!("{} · {}", a.kind.label(), a.project)));
+                .map(|a| (a.pid, format!("{} · {}", a.kind.label(), a.name())));
             let mut candidates = Vec::new();
             let here = |a: &&Agent| folder.as_ref().is_some_and(|(d, _)| a.cwd.as_deref() == Some(d.as_path()));
             // Free sessions in the ticket's folder, the preferred agent first; then other free
@@ -220,7 +220,7 @@ pub fn plan(
                 candidates.push(Candidate::Agent {
                     pid: a.pid,
                     kind: a.kind,
-                    project: a.project.clone(),
+                    project: a.name().to_owned(),
                     dir: a.cwd.clone(),
                 });
             }
@@ -490,7 +490,7 @@ impl Dispatcher {
                         a.finished = true;
                         changed = true;
                         notes.push(Note {
-                            text: format!("{} finished its turn on {}", agent.project, a.key),
+                            text: format!("{} finished its turn on {}", agent.name(), a.key),
                             error: false,
                         });
                     }
