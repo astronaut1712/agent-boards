@@ -60,7 +60,8 @@ Building needs Rust 1.89 or later. agent-boards is developed and tested on macOS
 features need more:
 
 - sending or answering a prompt, zooming into a tab and jumping to it: the agent has to run
-  in tmux or WezTerm, or be started with `agent-boards run` in any other terminal (see
+  in tmux, WezTerm, Terminal, iTerm2, Ghostty 1.4+ or kitty (with remote control on), or be
+  started with `agent-boards run` in any other terminal (see
   [Other terminals](#other-terminals))
 - Jira: Node.js 18 or later (for Atlassian's MCP server), or a Jira API token
 - the notch app: the Xcode command line tools (`xcode-select --install`)
@@ -132,7 +133,7 @@ agent-boards list               # print a table once (also used automatically wh
 agent-boards list --json        # machine-readable, e.g. for a status bar
 agent-boards stream             # one JSON line per refresh, for other programs (see Notch)
 agent-boards serve              # a web view with a QR code to open it (see Web view)
-agent-boards focus <pid>        # bring the agent's WezTerm or tmux pane to the front
+agent-boards focus <pid>        # bring the agent's terminal tab to the front
 agent-boards send <pid> "text"  # type a prompt into a waiting agent (see Sending a prompt)
 agent-boards answer <pid>       # the choices of the prompt the agent shows; `answer <pid> 2` picks one
 agent-boards run claude         # run an agent so all of this works in any terminal (see Other terminals)
@@ -312,8 +313,9 @@ agent-boards new --list                             # agents and recent folders,
 Press `z` (or space) on an agent to see its terminal tab enlarged and live, colors and all,
 as it reads a few times a second (WezTerm's `cli get-text`, tmux's `capture-pane`). `←`/`→`
 switch to the other agents, `p` types a prompt to it, `e` names it, `enter` (or `o`) jumps to
-the real tab and `esc` closes. It works for agents running in WezTerm or tmux, or started
-with `agent-boards run`.
+the real tab and `esc` closes. It works for agents running in WezTerm, tmux, Terminal, iTerm2
+or kitty, or started with `agent-boards run` (Terminal and iTerm2 give plain text, without
+colors; Ghostty doesn't let its tabs be read).
 
 - **scroll back**: the wheel, `↑`/`↓` (`k`/`j`), `PgUp`/`PgDn` and `g` (the top) go back
   through what the tab printed, reading its scrollback 500 lines at a time up to 3,000.
@@ -346,9 +348,10 @@ sees the names too, so a request can say which agent it means by name.
 ## Sending a prompt
 
 None of the agent CLIs accept input from outside their own terminal, so agent-boards types it
-for you: it finds the tmux or WezTerm pane that hosts the agent, or the `agent-boards run`
-that started it (following the TTYs of the agent and its parents, so wrappers such as Kiro's
-shell integration are handled), and pastes the text there, then presses Enter.
+for you: it finds the tmux or WezTerm pane that hosts the agent, the tab of the terminal app
+it runs in, or the `agent-boards run` that started it (following the TTYs of the agent and
+its parents, so wrappers such as Kiro's shell integration are handled), and pastes the text
+there, then presses Enter.
 
 ```sh
 agent-boards send 25085 "run the tests again and fix what fails"
@@ -358,17 +361,43 @@ agent-boards send --dry-run 25085 x     # only show which pane would receive it
 In the dashboard, select a card and press `p`, type (or paste) the prompt, and press `enter`.
 Sending is refused while the agent is working or showing its own permission prompt or
 question, because the keystrokes would interrupt it or answer that prompt; `send --force`
-overrides this. Agents running in other terminals (iTerm2, Terminal.app, Ghostty, kitty, VS
-Code…) can be reached when they are started with `agent-boards run`; see the next section.
+overrides this. The next section has what works in which terminal.
 
 ## Other terminals
 
-tmux and WezTerm let other programs read a pane and type into it; most terminal apps don't.
-`agent-boards run` makes up for that in any of them: it starts the agent on a terminal of its
-own and passes everything through both ways, so the agent looks and works as usual, your
-terminal's scrollback, selection and mouse included. Meanwhile it keeps a copy of the screen,
-so zooming into the tab, the web view's terminal, `send`, `answer`, Jira handoffs and the
-notch's buttons work as they do in tmux.
+tmux and WezTerm let other programs read a pane and type into it. Some terminal apps let in
+scripts of their own, so agent-boards reaches an agent running in one directly, as far as
+the app allows:
+
+| Terminal | Finds the tab | Reads it (zoom, web, `answer`) | Types a prompt | Picks a choice |
+| --- | --- | --- | --- | --- |
+| tmux, WezTerm | yes | yes, with colors | yes | yes |
+| iTerm2 (AppleScript) | yes | plain text | yes | yes |
+| kitty (remote control) | yes | yes, with colors | yes | yes |
+| Terminal (AppleScript) | yes | plain text | yes | `[y/n]` prompts only |
+| Ghostty 1.4+ (AppleScript) | yes | no | yes | no (the choices can't be read) |
+
+- **Terminal, iTerm2, Ghostty**: macOS asks, once for each, whether the app agent-boards runs
+  in (your terminal, or the notch) may control it; allow it, or later in System Settings,
+  Privacy & Security, Automation. Terminal types text only with Enter after it, so moving
+  through a list of choices can't be done there. Ghostty shows no app what its tabs show,
+  and before 1.4 doesn't say which tab an agent runs in
+- **kitty**: turn its remote control on, in `kitty.conf`, then restart kitty:
+
+  ```
+  allow_remote_control socket-only
+  listen_on unix:/tmp/kitty
+  ```
+
+  agent-boards finds the window from the agent's own environment (`KITTY_WINDOW_ID`,
+  `KITTY_LISTEN_ON`)
+
+Everywhere else (VS Code, Warp, Alacritty…), and for all of it in Terminal and Ghostty,
+`agent-boards run` makes up for it: it starts the agent on a terminal of its own and passes
+everything through both ways, so the agent looks and works as usual, your terminal's
+scrollback, selection and mouse included. Meanwhile it keeps a copy of the screen, so zooming
+into the tab, the web view's terminal, `send`, `answer`, Jira handoffs and the notch's buttons
+work as they do in tmux.
 
 ```sh
 agent-boards run claude                  # instead of `claude`
@@ -379,9 +408,9 @@ agent-boards run "$SHELL"                # a whole tab: every agent started in i
 
 It exits with the agent's exit code. It listens on a socket in a folder only you can open
 (`$TMPDIR/agent-boards` on macOS, `$XDG_RUNTIME_DIR/agent-boards` on Linux) and removes it
-when the agent ends. Jumping to the agent's tab brings its terminal app to the front; which
-tab it is, only the app knows, except in tmux and WezTerm. Agents started before, without
-`agent-boards run`, stay out of reach.
+when the agent ends. Jumping to the agent's tab brings that very tab to the front in the
+terminals above; elsewhere, its terminal app. Agents started before, without
+`agent-boards run`, in a terminal that can't be scripted, stay out of reach.
 
 ## Answering a prompt
 
@@ -714,10 +743,11 @@ In any of them:
 - **tap an agent** to open its page: what it is doing now, the session's title, last prompt
   and last reply, model and context, permission modes, its sub-agents, everything the guard
   flagged, its processes and command line. With `--screen`, a second tab shows its terminal
-  live, colors included (WezTerm, tmux or `agent-boards run`). Scroll up and it holds still
-  to be read; "Earlier output" brings in its scrollback, 500 lines at a time up to 3,000,
-  and "Live" (or scrolling back to the bottom) follows the output again. The phone's back
-  button closes the page
+  live, colors included where the terminal gives them (see
+  [Other terminals](#other-terminals)). Scroll up and it holds still to be read; "Earlier
+  output" brings in its scrollback, 500 lines at a time up to 3,000, and "Live" (or
+  scrolling back to the bottom) follows the output again. The phone's back button closes
+  the page
 - **send a prompt** from that page with `--send`: it is typed into the agent's terminal and
   Enter pressed, as `agent-boards send` does. It waits while the agent is working or
   showing its own prompt (you can type ahead), and with `--screen` the page then shows the
@@ -802,8 +832,9 @@ Agent Notch shows your agents in the MacBook notch, like the iPhone's Dynamic Is
   looks like a plain notch
 - **hover** over it to open the list of agents: what each is doing (the tool and its
   argument, or `thinking...`), sub-agents at work and how long. Click one to jump to its
-  terminal pane (WezTerm or tmux), or `+` to start a new agent in a recent folder or one you
-  choose in Finder (see [Starting a new agent](#starting-a-new-agent))
+  terminal tab (see [Other terminals](#other-terminals)), or `+` to start a new agent in a
+  recent folder or one you choose in Finder (see
+  [Starting a new agent](#starting-a-new-agent))
 - **when an agent finishes its turn, needs input or fails**, a line drops out of the notch
   with buttons to deal with it there; it stays while the pointer is on it:
   - *needs you*: the choices of its permission prompt or question, read off its screen

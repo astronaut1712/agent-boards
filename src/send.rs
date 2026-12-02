@@ -1,9 +1,10 @@
 //! Typing a prompt into an agent's terminal.
 //!
 //! None of the agent CLIs accept input from outside their own terminal, so we find the tmux
-//! or WezTerm pane that hosts the agent, or the `agent-boards run` that started it in any
-//! other terminal, and send the text there as a paste followed by Enter, exactly as if it had
-//! been typed.
+//! or WezTerm pane that hosts the agent, the tab of a terminal app that can be scripted
+//! (Terminal, iTerm2, Ghostty, kitty), or the `agent-boards run` that started it in any other
+//! terminal, and send the text there as a paste followed by Enter, exactly as if it had been
+//! typed.
 
 use std::collections::HashMap;
 use std::process::Command;
@@ -13,6 +14,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 
+use crate::native::{self, Tab};
 use crate::run;
 
 /// A terminal pane we can type into.
@@ -26,6 +28,8 @@ pub enum Pane {
         pid: u32,
         app: String,
     },
+    /// A tab of a terminal app that can be scripted.
+    Native(Tab),
 }
 
 impl Pane {
@@ -34,36 +38,53 @@ impl Pane {
             Pane::Tmux(id) => format!("tmux pane {id}"),
             Pane::WezTerm(id) => format!("WezTerm pane {id}"),
             Pane::Run { app, .. } => format!("{app} (agent-boards run)"),
+            Pane::Native(tab) => tab.describe(),
         }
     }
 }
 
+/// A process on the way up from an agent.
+struct Ancestor {
+    pid: u32,
+    tty: Option<String>,
+    /// The program it runs, as `ps` names it (a path, for apps).
+    program: String,
+}
+
 /// `pid` and its ancestors, innermost first, each with its TTY (wrappers like `kiro-cli-term`
-/// and `agent-boards run` add a PTY).
-fn ancestry(pid: u32) -> Result<Vec<(u32, Option<String>)>> {
+/// and `agent-boards run` add a PTY) and its program.
+fn ancestry(pid: u32) -> Result<Vec<Ancestor>> {
     let out = Command::new("ps")
-        .args(["-A", "-o", "pid=,ppid=,tty="])
+        .args(["-A", "-o", "pid=,ppid=,tty=,comm="])
         .output()
         .context("running ps")?;
-    let mut procs: HashMap<u32, (u32, String)> = HashMap::new();
+    let mut procs: HashMap<u32, (u32, String, String)> = HashMap::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let mut parts = line.split_whitespace();
-        let (Some(p), Some(pp)) = (parts.next(), parts.next()) else {
+        // Three columns, then the program, which may have spaces in it.
+        let mut rest = line.trim_start();
+        let mut cols = Vec::new();
+        for _ in 0..3 {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            cols.push(&rest[..end]);
+            rest = rest[end..].trim_start();
+        }
+        let (Ok(p), Ok(pp)) = (cols[0].parse(), cols[1].parse()) else {
             continue;
         };
-        let (Ok(p), Ok(pp)) = (p.parse(), pp.parse()) else {
-            continue;
-        };
-        procs.insert(p, (pp, parts.next().unwrap_or("").to_owned()));
+        procs.insert(p, (pp, cols[2].to_owned(), rest.trim_end().to_owned()));
     }
     let mut chain = Vec::new();
     let mut cur = pid;
     for _ in 0..32 {
-        let Some((ppid, tty)) = procs.get(&cur) else {
+        let Some((ppid, tty, program)) = procs.get(&cur) else {
             break;
         };
         let tty = (!tty.is_empty() && !tty.starts_with('?')).then(|| format!("/dev/{tty}"));
-        chain.push((cur, tty));
+        chain.push(Ancestor {
+            pid: cur,
+            tty,
+            program: program.clone(),
+        });
         if *ppid <= 1 {
             break;
         }
@@ -106,16 +127,28 @@ fn wezterm_panes() -> HashMap<String, u64> {
 }
 
 /// Finds the pane hosting `pid`: the innermost terminal in its ancestry that tmux, WezTerm or
-/// `agent-boards run` knows about (an agent inside tmux inside WezTerm goes to the tmux pane).
+/// `agent-boards run` knows about (an agent inside tmux inside WezTerm goes to the tmux pane),
+/// else the tab of the terminal app it runs in, if that app can be scripted.
 pub fn locate(pid: u32) -> Result<Pane> {
     find(pid, true)
 }
 
 /// `locate`, with or without the terminals of `agent-boards run`.
 fn find(pid: u32, runs: bool) -> Result<Pane> {
-    let chain = ancestry(pid)?;
+    let all = ancestry(pid)?;
+    // Only this side of the terminal app the agent runs in. That app may have been started
+    // from another terminal and kept its TTY: what is typed there never reaches the agent.
+    let edge = all
+        .iter()
+        .skip(1)
+        .position(|a| terminal_app(&a.program))
+        .map(|i| i + 1);
+    let (chain, app) = match edge {
+        Some(i) => (&all[..i], Some(&all[i])),
+        None => (&all[..], None),
+    };
     let mut ttys: Vec<&str> = Vec::new();
-    for tty in chain.iter().filter_map(|(_, t)| t.as_deref()) {
+    for tty in chain.iter().filter_map(|a| a.tty.as_deref()) {
         if !ttys.contains(&tty) {
             ttys.push(tty);
         }
@@ -125,11 +158,11 @@ fn find(pid: u32, runs: bool) -> Result<Pane> {
     }
     let tmux = tmux_panes();
     let wezterm = wezterm_panes();
-    for (p, tty) in &chain {
-        if runs && let Some(app) = run::app(*p) {
-            return Ok(Pane::Run { pid: *p, app });
+    for a in chain {
+        if runs && let Some(app) = run::app(a.pid) {
+            return Ok(Pane::Run { pid: a.pid, app });
         }
-        let Some(tty) = tty else { continue };
+        let Some(tty) = &a.tty else { continue };
         if let Some(id) = tmux.get(tty) {
             return Ok(Pane::Tmux(id.clone()));
         }
@@ -137,11 +170,48 @@ fn find(pid: u32, runs: bool) -> Result<Pane> {
             return Ok(Pane::WezTerm(*id));
         }
     }
+    // Directly in a terminal app: one that can be scripted is asked for the tab.
+    if let Some(app) = app.and_then(|a| native::host(&[a.program.as_str()])) {
+        return native::find(app, pid, &ttys).map(Pane::Native);
+    }
     Err(anyhow!(
-        "no tmux or WezTerm pane owns {} — start the agent with `agent-boards run` (in any \
-         terminal) or inside tmux or WezTerm to reach it",
+        "no tmux or WezTerm pane owns {}, and its terminal app can't be scripted — start the \
+         agent with `agent-boards run` (in any terminal) or inside tmux or WezTerm to reach it",
         ttys.join(", ")
     ))
+}
+
+/// A terminal app, or another app with a terminal in it (an editor's): what runs in it is on a
+/// terminal of its own, whatever terminal the app was started from. (A wrapper such as
+/// `kiro-cli-term` adds a terminal too, but passes on what is typed in the one it runs in, so
+/// that one still reaches the agent.)
+fn terminal_app(program: &str) -> bool {
+    let name = program.rsplit('/').next().unwrap_or(program);
+    // On macOS every app's program is in its bundle; iTerm2 keeps its sessions in a server
+    // that may be elsewhere.
+    program.contains(".app/Contents/MacOS/")
+        || name.starts_with("iTermServer")
+        || matches!(
+            name,
+            "kitty"
+                | "ghostty"
+                | "alacritty"
+                | "wezterm-gui"
+                | "rio"
+                | "foot"
+                | "konsole"
+                | "gnome-terminal-server"
+                | "xterm"
+                | "urxvt"
+                | "rxvt"
+                | "terminator"
+                | "tilix"
+                | "xfce4-terminal"
+                | "kgx"
+                | "ptyxis"
+                | "contour"
+                | "warp-terminal"
+        )
 }
 
 fn run(cmd: &mut Command) -> Result<()> {
@@ -195,6 +265,7 @@ pub fn send(pane: &Pane, text: &str) -> Result<()> {
             thread::sleep(Duration::from_millis(150));
             run::key(*pid, "enter")
         }
+        Pane::Native(tab) => native::send(tab, text),
     }
 }
 
@@ -234,6 +305,7 @@ fn grab(pane: &Pane, escapes: bool, history: usize) -> Result<String> {
             cmd
         }
         Pane::Run { pid, .. } => return run::screen(*pid, escapes, history),
+        Pane::Native(tab) => return native::screen(tab, escapes, history),
     };
     let out = cmd.output().context("reading the pane")?;
     if !out.status.success() {
@@ -253,6 +325,9 @@ pub enum Key {
 
 /// Presses keys in the pane, one at a time, as typed (not as a paste).
 pub fn keys(pane: &Pane, keys: &[Key]) -> Result<()> {
+    if let Pane::Native(tab) = pane {
+        return native::keys(tab, keys);
+    }
     for (i, key) in keys.iter().enumerate() {
         if i > 0 {
             // Some UIs read a burst of keys as one input; give each its own.
@@ -296,6 +371,8 @@ pub fn keys(pane: &Pane, keys: &[Key]) -> Result<()> {
                 };
                 run::key(*pid, &name)?;
             }
+            // All at once, above.
+            Pane::Native(_) => {}
         }
     }
     Ok(())
@@ -315,16 +392,17 @@ pub fn focus(pane: &Pane) -> Result<()> {
             run(Command::new("tmux").args(["select-pane", "-t", id]))
         }
         Pane::Run { pid, .. } => {
-            // In tmux or WezTerm, the pane `agent-boards run` itself runs in; elsewhere only
-            // the terminal app can be brought up.
+            // The pane or tab `agent-boards run` itself runs in, when its terminal tells;
+            // elsewhere only the terminal app can be brought up.
             let outer = ancestry(*pid)?
                 .get(1)
-                .and_then(|(wrapper, _)| find(*wrapper, false).ok());
+                .and_then(|wrapper| find(wrapper.pid, false).ok());
             match outer {
                 Some(outer) => focus(&outer),
                 None => run::focus(*pid),
             }
         }
+        Pane::Native(tab) => native::focus(tab),
     }
 }
 

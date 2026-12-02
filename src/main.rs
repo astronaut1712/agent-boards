@@ -17,6 +17,7 @@ mod masterview;
 mod mcp;
 mod model;
 mod names;
+mod native;
 mod newagent;
 mod output;
 mod overview;
@@ -119,8 +120,8 @@ enum Command {
         #[arg(long)]
         tunnel: bool,
     },
-    /// Bring the terminal pane that hosts an agent to the front (tmux or WezTerm; with
-    /// `agent-boards run`, its terminal app)
+    /// Bring the terminal tab that hosts an agent to the front (tmux, WezTerm, Terminal, iTerm2,
+    /// Ghostty, kitty; with `agent-boards run`, its terminal app)
     Focus {
         /// PID of the agent, as shown by `agent-boards list`
         pid: u32,
@@ -167,8 +168,8 @@ enum Command {
         #[arg(long)]
         list: bool,
     },
-    /// Run an agent so agent-boards can read and type into it in any terminal app (Terminal,
-    /// iTerm2, Ghostty, VS Code...), as in tmux or WezTerm: `agent-boards run claude`
+    /// Run an agent so agent-boards can read and type into it in any terminal app (VS Code,
+    /// Warp, Alacritty...), as in tmux or WezTerm: `agent-boards run claude`
     Run {
         /// The command to run, and its arguments
         #[arg(
@@ -179,8 +180,8 @@ enum Command {
         )]
         command: Vec<String>,
     },
-    /// Type a prompt into a waiting agent's terminal (tmux, WezTerm or `agent-boards run`) and
-    /// press Enter
+    /// Type a prompt into a waiting agent's terminal (tmux, WezTerm, Terminal, iTerm2, Ghostty,
+    /// kitty or `agent-boards run`) and press Enter
     Send {
         /// PID of the agent, as shown by `agent-boards list`
         pid: u32,

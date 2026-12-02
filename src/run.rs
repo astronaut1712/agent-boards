@@ -1,13 +1,13 @@
 //! `agent-boards run`: an agent in a terminal that agent-boards can read and type into,
 //! whichever terminal app shows it.
 //!
-//! tmux and WezTerm let other programs read a pane and type into it; Terminal, iTerm2,
-//! Ghostty, VS Code and most others don't. `run` starts the agent on a pseudo-terminal of its
-//! own and passes every byte through untouched both ways, so the agent looks and behaves as it
-//! would without it, the terminal's own scrollback, selection and mouse included. Meanwhile it
-//! keeps a copy of the screen and listens on a socket only this user can open, where `send`,
-//! `answer`, the dashboard's zoom and the web view read the screen and type, as they do in a
-//! tmux pane.
+//! tmux and WezTerm let other programs read a pane and type into it, and iTerm2 and kitty
+//! (`native`) do too; Terminal and Ghostty only in part, and VS Code, Warp, Alacritty and most
+//! others not at all. `run` starts the agent on a pseudo-terminal of its own and passes every
+//! byte through untouched both ways, so the agent looks and behaves as it would without it,
+//! the terminal's own scrollback, selection and mouse included. Meanwhile it keeps a copy of
+//! the screen and listens on a socket only this user can open, where `send`, `answer`, the
+//! dashboard's zoom and the web view read the screen and type, as they do in a tmux pane.
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
