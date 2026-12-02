@@ -26,9 +26,33 @@ agent CLIs as processes. Besides watching, it can:
   shows a QR code to open it; with a password it can also send prompts, answer permission
   prompts, name agents, ask the master and be reached from the internet through a tunnel
 
+It installs with Homebrew or npm: `brew install astronaut1712/tap/agent-boards`, or
+`npx agent-boards` to try it (see [Install](#install)).
+
 ## Install
 
-From a [release](https://github.com/astronaut1712/agent-boards/releases), for macOS (Apple
+With [Homebrew](https://brew.sh), on macOS or Linux:
+
+```sh
+brew install astronaut1712/tap/agent-boards
+# with the notch app (macOS)
+brew install --cask astronaut1712/tap/agent-boards astronaut1712/tap/agent-notch
+```
+
+With npm (Node.js 18 or later), on macOS or Linux:
+
+```sh
+npx agent-boards                 # run it without installing it
+npm install -g agent-boards      # or install it
+```
+
+Both install the release's binary for your machine (on macOS the one Apple notarized), and
+`brew upgrade` or `npm update -g agent-boards` the next one. Homebrew trusts what it is asked
+to install by its full name, as above, and no more (see
+[Tap trust](https://docs.brew.sh/Tap-Trust)): `agent-notch` alone, before agent-boards, is
+refused. npm installs no notch app, and runs no install scripts.
+
+Or from a [release](https://github.com/astronaut1712/agent-boards/releases), for macOS (Apple
 silicon or Intel) or Linux (x86_64 or arm64, static):
 
 ```sh
@@ -42,11 +66,12 @@ ditto -x -k AgentNotch-macos.zip ~/Applications && open ~/Applications/AgentNotc
 ```
 
 The app finds agent-boards in `~/.local/bin`, `/usr/local/bin`, `/opt/homebrew/bin`,
-`~/.cargo/bin` or on `PATH`. A release's notes say whether its macOS files are signed and
-notarized by Apple (see [Signing and notarizing](#signing-and-notarizing)). When they aren't,
-macOS won't open one downloaded with a browser until `xattr -dr com.apple.quarantine <file>`
-lifts its quarantine (`curl` doesn't quarantine). Each release has a `SHA256SUMS` file to
-check the downloads with `shasum -a 256 -c SHA256SUMS --ignore-missing`.
+`~/.cargo/bin` or on `PATH`; one from npm also needs Node.js in one of those. A release's
+notes say whether its macOS files are signed and notarized by Apple (see
+[Signing and notarizing](#signing-and-notarizing)). When they aren't, macOS won't open one
+downloaded with a browser until `xattr -dr com.apple.quarantine <file>` lifts its quarantine
+(`curl` doesn't quarantine). Each release has a `SHA256SUMS` file to check the downloads
+with `shasum -a 256 -c SHA256SUMS --ignore-missing`.
 
 From source:
 
@@ -86,6 +111,52 @@ arm64, static with musl) and the notch app for both kinds of Mac, then publishes
 (`v0.3.0-rc.1`) makes a pre-release. Running the workflow again for a tag replaces the
 release's files. It builds with the Rust version pinned in the workflow (`RUST_VERSION`), so
 bump that along with the one you develop with.
+
+### Homebrew and npm
+
+After the GitHub release, the workflow brings the Homebrew tap and npm to it, once each is
+set up; until then those jobs say so and skip. Pre-releases stay out of the tap, and go to
+npm as `next` instead of `latest`.
+
+The tap is the repository `<owner>/homebrew-tap`, with two casks: `agent-boards`, the binary
+for macOS and Linux, and `agent-notch`, the notch app. They are casks, as Homebrew's own are
+for prebuilt tools such as Codex, because a formula would go through Homebrew's checks for
+building from source, which an outdated Command Line Tools fails. `packaging/homebrew/render.sh`
+writes them from a release's `SHA256SUMS`. The workflow pushes them with a deploy key that
+may write to the tap only:
+
+```sh
+gh repo create astronaut1712/homebrew-tap --public --description "Homebrew tap for agent-boards"
+ssh-keygen -t ed25519 -N "" -C "agent-boards release" -f tap-key
+gh repo deploy-key add tap-key.pub --repo astronaut1712/homebrew-tap --allow-write --title "agent-boards release"
+gh secret set HOMEBREW_TAP_DEPLOY_KEY --repo astronaut1712/agent-boards < tap-key
+rm tap-key tap-key.pub
+# its first commit: the casks of the latest release, in a clone of the tap
+gh release download v0.6.0 --repo astronaut1712/agent-boards --pattern SHA256SUMS
+sh packaging/homebrew/render.sh 0.6.0 SHA256SUMS path/to/homebrew-tap   # then commit, push
+```
+
+npm gets five packages: one per platform with its binary (`agent-boards-darwin-arm64`,
+`-darwin-x64`, `-linux-arm64`, `-linux-x64`), and `agent-boards`, which has them as optional
+dependencies, so that npm installs only the one for the machine, and a script that runs it.
+`packaging/npm/build.mjs` makes them from a release's files. The workflow publishes them
+with npm's trusted publishing, with no token, and npm adds provenance. npm sets that up only
+for a package that exists, so publish the first version by hand, signed in with `npm login`,
+then trust the workflow with each package:
+
+```sh
+gh release download v0.6.0 --repo astronaut1712/agent-boards --dir dist \
+  --pattern "agent-boards-*.tar.gz" --pattern SHA256SUMS
+node packaging/npm/build.mjs --version 0.6.0 --dist dist --out npm-out
+for p in $(cat npm-out/ORDER); do npm publish "npm-out/$p" --access public; done
+for p in $(cat npm-out/ORDER); do
+  npx -y npm@12 trust github "$p" --repo astronaut1712/agent-boards --file release.yml --allow-publish -y
+done
+gh variable set NPM_PUBLISH --body true --repo astronaut1712/agent-boards
+```
+
+npm drops a trusted publisher that hasn't published within 2 days, so trust the workflow
+shortly before tagging the next release.
 
 ### Signing and notarizing
 

@@ -1,0 +1,27 @@
+# Written by packaging/homebrew/render.sh in @REPOSITORY@ for each release.
+cask "agent-notch" do
+  version "@VERSION@"
+  sha256 "@SHA256_AGENTNOTCH_MACOS@"
+
+  url "https://github.com/@REPOSITORY@/releases/download/v#{version}/AgentNotch-macos.zip"
+  name "Agent Notch"
+  desc "Shows the running AI coding agents in the notch"
+  homepage "https://github.com/@REPOSITORY@"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  depends_on cask: "@TAP@/agent-boards"
+  depends_on macos: :ventura
+
+  app "AgentNotch.app"
+
+  uninstall quit: "dev.agent-boards.notch"
+
+  zap trash: [
+    "~/Library/Preferences/dev.agent-boards.notch.plist",
+    "~/Library/Saved Application State/dev.agent-boards.notch.savedState",
+  ]
+end

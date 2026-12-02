@@ -1,6 +1,7 @@
 # Publishes a GitHub release for each version tag pushed (v0.2.0, v0.3.0-rc.1, ...): the
 # agent-boards binary for macOS and Linux, the notch app, and their SHA-256 checksums. With
-# Apple's Developer ID secrets set, the macOS files are signed and notarized.
+# Apple's Developer ID secrets set, the macOS files are signed and notarized. Then, once each is
+# set up, the Homebrew tap follows the release and the npm packages are published.
 # The tag has to match the version in Cargo.toml. See "Releasing" in the README.
 name: Release
 
@@ -172,3 +173,96 @@ jobs:
             flags+=(--prerelease)
           fi
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+
+  # Brings the Homebrew tap (<owner>/homebrew-tap) to this release, once the secret
+  # HOMEBREW_TAP_DEPLOY_KEY holds a deploy key that may write to it; otherwise it says so and
+  # skips. See "Homebrew and npm" in the README.
+  homebrew:
+    name: Homebrew tap
+    needs: release
+    runs-on: ubuntu-24.04
+    env:
+      HAS_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Without a deploy key
+        if: env.HAS_KEY != 'true'
+        run: echo "::notice::HOMEBREW_TAP_DEPLOY_KEY isn't set, so the Homebrew tap stays as it is"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.HAS_KEY == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.HAS_KEY == 'true'
+        with:
+          repository: ${{ github.repository_owner }}/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: tap
+      - name: Update the casks
+        if: env.HAS_KEY == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$TAG" == *-* ]]; then
+            echo "::notice::$TAG is a pre-release, so the Homebrew tap stays as it is"
+            exit 0
+          fi
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$RUNNER_TEMP" --clobber
+          sh packaging/homebrew/render.sh "${TAG#v}" "$RUNNER_TEMP/SHA256SUMS" tap
+          cd tap
+          git add Casks
+          if git diff --cached --quiet; then
+            echo "The tap has ${TAG#v} already"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "agent-boards ${TAG#v}"
+          git push origin HEAD
+
+  # Publishes this release's npm packages, once the repository variable NPM_PUBLISH is true and
+  # npm trusts this workflow to publish each of them (trusted publishing: no token, and npm
+  # adds provenance). See "Homebrew and npm" in the README.
+  npm:
+    name: npm
+    needs: release
+    if: vars.NPM_PUBLISH == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Make the packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/dist" --clobber \
+            --pattern "agent-boards-*.tar.gz" --pattern SHA256SUMS
+          node packaging/npm/build.mjs --version "${TAG#v}" --dist "$RUNNER_TEMP/dist" --out "$RUNNER_TEMP/npm"
+      - name: Publish
+        run: |
+          version="${TAG#v}"
+          # v0.7.0-rc.1 and the like go out as `next`, not `latest`.
+          dist_tag=latest
+          if [[ "$TAG" == *-* ]]; then
+            dist_tag=next
+          fi
+          # The platforms first, then agent-boards, which needs them. One that is on npm
+          # already is left as it is, so the job can run again.
+          while read -r name; do
+            if npm view "$name@$version" version > /dev/null 2>&1; then
+              echo "$name@$version is on npm already"
+            else
+              npm publish "$RUNNER_TEMP/npm/$name" --access public --tag "$dist_tag"
+            fi
+          done < "$RUNNER_TEMP/npm/ORDER"

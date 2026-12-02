@@ -1,0 +1,25 @@
+# Written by packaging/homebrew/render.sh in @REPOSITORY@ for each release.
+cask "agent-boards" do
+  arch arm: "aarch64", intel: "x86_64"
+  os macos: "apple-darwin", linux: "unknown-linux-musl"
+
+  version "@VERSION@"
+  sha256 arm:          "@SHA256_AARCH64_APPLE_DARWIN@",
+         intel:        "@SHA256_X86_64_APPLE_DARWIN@",
+         arm64_linux:  "@SHA256_AARCH64_UNKNOWN_LINUX_MUSL@",
+         x86_64_linux: "@SHA256_X86_64_UNKNOWN_LINUX_MUSL@"
+
+  url "https://github.com/@REPOSITORY@/releases/download/v#{version}/agent-boards-#{arch}-#{os}.tar.gz"
+  name "agent-boards"
+  desc "Dashboard for the AI coding agents running on your machine"
+  homepage "https://github.com/@REPOSITORY@"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  binary "agent-boards-#{arch}-#{os}/agent-boards"
+
+  zap trash: "~/.config/agent-boards"
+end
