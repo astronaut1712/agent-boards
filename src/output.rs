@@ -77,10 +77,7 @@ pub(crate) fn stream_agent(a: &Agent) -> StreamAgent<'_> {
         }
     };
     let s = a.session.as_ref();
-    let since = match a.status {
-        Status::Working | Status::Input => s.and_then(|s| s.turn_since).or(a.last_activity()),
-        _ => a.last_activity().or(s.and_then(|s| s.turn_since)),
-    };
+    let since = view::since(a);
     StreamAgent {
         pid: a.pid,
         kind: a.kind,

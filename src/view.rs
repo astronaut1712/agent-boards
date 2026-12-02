@@ -279,6 +279,16 @@ pub fn last_cell(a: &Agent, now: DateTime<Utc>) -> String {
     util::fmt_ago(a.last_activity(), now)
 }
 
+/// When the agent's current state began: the step it is on while it works or needs you, else
+/// its last activity.
+pub fn since(a: &Agent) -> Option<DateTime<Utc>> {
+    let s = a.session.as_ref();
+    match a.status {
+        Status::Working | Status::Input => s.and_then(|s| s.turn_since).or(a.last_activity()),
+        _ => a.last_activity().or(s.and_then(|s| s.turn_since)),
+    }
+}
+
 pub fn uptime_cell(a: &Agent, now: DateTime<Utc>) -> String {
     util::fmt_duration(now - a.started_at)
 }

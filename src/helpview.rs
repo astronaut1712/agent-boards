@@ -41,14 +41,16 @@ fn sections(first: Context) -> Vec<Section> {
     let st = |s: Status| theme::status(s);
     let mut all = vec![
         Section {
-            title: "Dashboard: board, graph, table",
+            title: "Dashboard: every layout",
             of: Some(Context::Dashboard),
             rows: vec![
-                Key("←↑↓→ j k l", "select an agent"),
+                Key("←↑↓→ j k l", "select an agent (lanes: ←→ another lane)"),
                 Key("pgup pgdn", "a page of agents"),
                 Key("g G home end", "the first, the last"),
                 Key("enter d", "details pane on or off"),
-                Key("v tab", "board → graph → table"),
+                Key("v tab", "the next layout, remembered"),
+                Key("V shift-tab", "the layout before"),
+                Key("1 … 6", "board lanes office graph timeline table"),
                 Key("z space", "zoom into its terminal tab"),
                 Key("o", "go to its tab in the terminal"),
                 Key("p", "type a prompt into it"),
@@ -161,6 +163,13 @@ fn sections(first: Context) -> Vec<Section> {
                 Mark(
                     vec![("ctx ━━──", theme::MUTED)],
                     "how full its context window is",
+                ),
+                Mark(
+                    vec![
+                        ("▂▂", theme::FAINT.mix(theme::MUTED, 0.3)),
+                        ("▄▄", st(Status::Working)),
+                    ],
+                    "timeline: since it started, and in its status",
                 ),
                 Mark(
                     vec![("◉ web", theme::GRADIENT[0])],

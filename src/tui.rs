@@ -41,7 +41,7 @@ use crate::tickets;
 use crate::usage::Usage;
 use crate::util;
 use crate::view::{self, Sort};
-use crate::{guardview, master, masterview, webview};
+use crate::{guardview, lanes, master, masterview, office, timeline, webview};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPARK: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -65,6 +65,9 @@ const TOAST: StdDuration = StdDuration::from_secs(5);
 #[serde(default)]
 struct Remembered {
     mascots: sprites::Set,
+    /// The layout it was left in, by its label; one this version doesn't know is ignored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layout: Option<String>,
 }
 
 impl Remembered {
@@ -92,7 +95,8 @@ impl Remembered {
 
 pub fn run(opts: Options, interval: StdDuration, sort: Sort) -> Result<()> {
     theme::init();
-    sprites::use_set(Remembered::load().mascots);
+    let remembered = Remembered::load();
+    sprites::use_set(remembered.mascots);
     let (snap_tx, snap_rx) = mpsc::channel::<Snapshot>();
     let (wake_tx, wake_rx) = mpsc::channel::<()>();
     let worker_opts = opts.clone();
@@ -126,6 +130,9 @@ pub fn run(opts: Options, interval: StdDuration, sort: Sort) -> Result<()> {
         hook(info);
     }));
     let mut app = App::new(opts, sort);
+    if let Some(mode) = remembered.layout.as_deref().and_then(Mode::layout) {
+        app.mode = mode;
+    }
     let result = app.run(&mut terminal, &snap_rx, &wake_tx);
     let _ = ratatui::crossterm::execute!(
         std::io::stdout(),
@@ -211,31 +218,61 @@ enum Tone {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
+    /// A card per agent.
     Board,
+    /// A column per status.
+    Lanes,
+    /// Each agent at a desk.
+    Office,
+    /// Sessions around their providers.
     Graph,
+    /// How long each agent has run, and been in its status.
+    Timeline,
     Table,
-    /// Jira tickets, opened with `t`; not part of the `v` cycle.
+    /// Jira tickets, opened with `t`; not one of the layouts `v` goes through.
     Tickets,
 }
 
 impl Mode {
-    fn next(self) -> Self {
-        match self {
-            Mode::Board => Mode::Graph,
-            Mode::Graph => Mode::Table,
-            Mode::Table | Mode::Tickets => Mode::Board,
-        }
+    /// The layouts in the order `v` goes through them; `1` to `6` pick one.
+    const LAYOUTS: [Mode; 6] = [
+        Mode::Board,
+        Mode::Lanes,
+        Mode::Office,
+        Mode::Graph,
+        Mode::Timeline,
+        Mode::Table,
+    ];
+
+    /// The layout after this one (`delta` 1) or before it (-1).
+    fn step(self, delta: isize) -> Self {
+        let Some(at) = Self::LAYOUTS.iter().position(|m| *m == self) else {
+            return Mode::Board;
+        };
+        let n = Self::LAYOUTS.len() as isize;
+        Self::LAYOUTS[(at as isize + delta).rem_euclid(n) as usize]
     }
 
     fn label(self) -> &'static str {
         match self {
             Mode::Board => "board",
+            Mode::Lanes => "lanes",
+            Mode::Office => "office",
             Mode::Graph => "graph",
+            Mode::Timeline => "timeline",
             Mode::Table => "table",
             Mode::Tickets => "jira",
         }
     }
+
+    /// The layout with this label.
+    fn layout(label: &str) -> Option<Mode> {
+        Self::LAYOUTS.into_iter().find(|m| m.label() == label)
+    }
 }
+
+/// Far enough for `move_by` to reach the first or the last agent.
+const FAR: isize = isize::MAX / 4;
 
 /// A position on the board: a live agent (index into `view`) or an exited one fading out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,12 +314,21 @@ struct App {
     started: Instant,
     tracked: HashMap<u32, Tracked>,
     departed: Vec<Departed>,
-    /// Board geometry from the last frame, for keyboard navigation.
-    board_cols: usize,
-    board_rows: usize,
+    /// Board or office geometry from the last frame, for keyboard navigation.
+    grid_cols: usize,
+    grid_rows: usize,
+    /// Rows of cards or desks scrolled out of view at the top.
     scroll: usize,
-    /// What the graph shows, in on-screen order, for arrow keys in graph mode.
-    graph_order: Vec<Pick>,
+    /// What the graph or the timeline shows, in on-screen order, for the arrow keys there.
+    order: Vec<Pick>,
+    /// The agents in each lane drawn, left to right, for the arrow keys in lanes.
+    lanes: Vec<Vec<u32>>,
+    /// How far the lanes are scrolled, down and sideways.
+    lane_scroll: lanes::Scroll,
+    /// Agents scrolled out of view at the top of the timeline.
+    timeline_scroll: usize,
+    /// Agents a page of lanes or of the timeline shows, from the last frame.
+    page: usize,
     /// Where each agent (or graph provider) was drawn in the last frame, for mouse clicks.
     targets: Vec<(Rect, Pick)>,
     /// Web links drawn in the last frame (details pane, zoomed tab), opened by a click.
@@ -333,10 +379,14 @@ impl App {
             started: Instant::now(),
             tracked: HashMap::new(),
             departed: Vec::new(),
-            board_cols: 1,
-            board_rows: 1,
+            grid_cols: 1,
+            grid_rows: 1,
             scroll: 0,
-            graph_order: Vec::new(),
+            order: Vec::new(),
+            lanes: Vec::new(),
+            lane_scroll: lanes::Scroll::default(),
+            timeline_scroll: 0,
+            page: 1,
             targets: Vec::new(),
             links: Vec::new(),
             selected_hub: None,
@@ -516,10 +566,11 @@ impl App {
                 continue;
             }
             let (row, page) = match self.mode {
-                Mode::Board => (
-                    self.board_cols as isize,
-                    (self.board_cols * self.board_rows) as isize,
+                Mode::Board | Mode::Office => (
+                    self.grid_cols as isize,
+                    (self.grid_cols * self.grid_rows) as isize,
                 ),
+                Mode::Lanes | Mode::Timeline => (1, self.page.max(1) as isize),
                 Mode::Graph | Mode::Table | Mode::Tickets => (1, 10),
             };
             if self.mode == Mode::Tickets {
@@ -551,23 +602,22 @@ impl App {
                 }
                 KeyCode::Down | KeyCode::Char('j') => self.move_by(row),
                 KeyCode::Up | KeyCode::Char('k') => self.move_by(-row),
-                KeyCode::Right | KeyCode::Char('l') => self.move_by(1),
-                KeyCode::Left => self.move_by(-1),
+                KeyCode::Right | KeyCode::Char('l') => self.move_side(1),
+                KeyCode::Left => self.move_side(-1),
                 KeyCode::Char('h') | KeyCode::Char('?') => {
                     self.help = Some(Help::open(helpview::Context::Dashboard));
                 }
                 KeyCode::PageDown => self.move_by(page),
                 KeyCode::PageUp => self.move_by(-page),
-                KeyCode::Home | KeyCode::Char('g') if self.mode == Mode::Graph => {
-                    self.move_by(-(self.graph_order.len() as isize));
-                }
-                KeyCode::End | KeyCode::Char('G') if self.mode == Mode::Graph => {
-                    self.move_by(self.graph_order.len() as isize);
-                }
-                KeyCode::Home | KeyCode::Char('g') => self.select(0),
-                KeyCode::End | KeyCode::Char('G') => self.select(self.view.len().saturating_sub(1)),
+                KeyCode::Home | KeyCode::Char('g') => self.move_by(-FAR),
+                KeyCode::End | KeyCode::Char('G') => self.move_by(FAR),
                 KeyCode::Enter | KeyCode::Char('d') => self.details = !self.details,
-                KeyCode::Tab | KeyCode::Char('v') => self.mode = self.mode.next(),
+                KeyCode::Tab | KeyCode::Char('v') => self.set_layout(self.mode.step(1)),
+                KeyCode::BackTab | KeyCode::Char('V') => self.set_layout(self.mode.step(-1)),
+                KeyCode::Char(c @ '1'..='6') => {
+                    let i = c as usize - '1' as usize;
+                    self.set_layout(Mode::LAYOUTS[i]);
+                }
                 KeyCode::Char('s') => {
                     self.sort = self.sort.next();
                     self.rebuild();
@@ -586,11 +636,27 @@ impl App {
         }
     }
 
+    /// `v`, `V` or a digit: shows the agents in another layout, and remembers it.
+    fn set_layout(&mut self, mode: Mode) {
+        if mode == self.mode {
+            return;
+        }
+        self.mode = mode;
+        let mut remembered = Remembered::load();
+        remembered.layout = Some(mode.label().to_owned());
+        if let Err(e) = remembered.save() {
+            let msg = format!("{}, but couldn't remember it: {e:#}", mode.label());
+            self.notify(msg, true);
+        }
+    }
+
     /// `a`: draws the agents with the next set of mascots, and remembers it.
     fn next_mascots(&mut self) {
         let set = sprites::set().next();
         sprites::use_set(set);
-        match (Remembered { mascots: set }).save() {
+        let mut remembered = Remembered::load();
+        remembered.mascots = set;
+        match remembered.save() {
             Ok(()) => self.notify(format!("mascots: {}", set.label()), false),
             Err(e) => self.notify(
                 format!("mascots: {}, but couldn't remember it: {e:#}", set.label()),
@@ -1260,8 +1326,8 @@ impl App {
     /// there; the wheel moves the selection like the arrow keys.
     fn mouse(&mut self, m: MouseEvent) {
         let step = match self.mode {
-            Mode::Board => self.board_cols as isize,
-            Mode::Graph | Mode::Table | Mode::Tickets => 1,
+            Mode::Board | Mode::Office => self.grid_cols as isize,
+            _ => 1,
         };
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -1308,24 +1374,81 @@ impl App {
     }
 
     fn move_by(&mut self, delta: isize) {
-        // In the graph, move in on-screen order (providers included) rather than sort order.
-        if self.mode == Mode::Graph && !self.graph_order.is_empty() {
-            let here = match self.selected_hub {
-                Some(k) => Some(Pick::Provider(k)),
-                None => self.selected_pid.map(Pick::Agent),
-            };
-            let cur = here
-                .and_then(|h| self.graph_order.iter().position(|p| *p == h))
-                .unwrap_or(0) as isize;
-            let next = (cur + delta).clamp(0, self.graph_order.len() as isize - 1) as usize;
-            match self.graph_order[next] {
-                Pick::Provider(k) => self.select_hub(k),
-                Pick::Agent(pid) => self.select_pid(pid),
+        match self.mode {
+            // In the graph and the timeline, move in on-screen order (the graph's providers
+            // included) rather than sort order.
+            Mode::Graph | Mode::Timeline if !self.order.is_empty() => {
+                let here = match self.hub() {
+                    Some(k) => Some(Pick::Provider(k)),
+                    None => self.selected_pid.map(Pick::Agent),
+                };
+                let cur = here
+                    .and_then(|h| self.order.iter().position(|p| *p == h))
+                    .unwrap_or(0) as isize;
+                let next = (cur + delta).clamp(0, self.order.len() as isize - 1) as usize;
+                match self.order[next] {
+                    Pick::Provider(k) => self.select_hub(k),
+                    Pick::Agent(pid) => self.select_pid(pid),
+                }
             }
-            return;
+            // In lanes, up and down stay in the lane.
+            Mode::Lanes if !self.lanes.is_empty() => self.lane_step(delta),
+            _ => {
+                let cur = self.table.selected().unwrap_or(0) as isize;
+                self.select((cur + delta).max(0) as usize);
+            }
         }
-        let cur = self.table.selected().unwrap_or(0) as isize;
-        self.select((cur + delta).max(0) as usize);
+    }
+
+    /// Right and left: in lanes to the next lane, elsewhere to the next agent.
+    fn move_side(&mut self, delta: isize) {
+        if self.mode == Mode::Lanes && !self.lanes.is_empty() {
+            self.lane_side(delta);
+        } else {
+            self.move_by(delta);
+        }
+    }
+
+    /// Which lane the selected agent is in, and how far down.
+    fn lane_spot(&self) -> Option<(usize, usize)> {
+        let pid = self.selected_pid?;
+        self.lanes
+            .iter()
+            .enumerate()
+            .find_map(|(l, lane)| lane.iter().position(|p| *p == pid).map(|i| (l, i)))
+    }
+
+    /// Up or down the selected agent's lane.
+    fn lane_step(&mut self, delta: isize) {
+        let Some((l, i)) = self.lane_spot() else {
+            return self.lane_first();
+        };
+        let lane = &self.lanes[l];
+        let next = (i as isize + delta).clamp(0, lane.len() as isize - 1) as usize;
+        let pid = lane[next];
+        self.select_pid(pid);
+    }
+
+    /// To the next lane with agents in it, about as far down.
+    fn lane_side(&mut self, delta: isize) {
+        let Some((l, i)) = self.lane_spot() else {
+            return self.lane_first();
+        };
+        let step = delta.signum();
+        let mut k = l as isize + step;
+        while let Some(lane) = usize::try_from(k).ok().and_then(|k| self.lanes.get(k)) {
+            if let Some(&pid) = lane.get(i).or(lane.last()) {
+                self.select_pid(pid);
+                return;
+            }
+            k += step;
+        }
+    }
+
+    fn lane_first(&mut self) {
+        if let Some(&pid) = self.lanes.iter().find_map(|lane| lane.first()) {
+            self.select_pid(pid);
+        }
     }
 
     fn cycle_filter(&mut self) {
@@ -1351,7 +1474,10 @@ impl App {
 
         let min_body = match self.mode {
             Mode::Board => board::CARD_HEIGHT,
+            Mode::Lanes => lanes::MIN_HEIGHT,
+            Mode::Office => office::DESKS.height,
             Mode::Graph => 14,
+            Mode::Timeline => timeline::MIN_HEIGHT,
             Mode::Table => (self.view.len() as u16).clamp(1, 5) + 3,
             Mode::Tickets => 0,
         };
@@ -1369,7 +1495,8 @@ impl App {
         let cards = self.view.len() + self.departed.len();
         let body_height = match self.mode {
             Mode::Board if cards > 0 => {
-                let needed = cards.div_ceil(board::columns(area.width.saturating_sub(2))) as u16;
+                let needed =
+                    cards.div_ceil(board::CARDS.columns(area.width.saturating_sub(2))) as u16;
                 let rows = needed.min((avail / board::CARD_HEIGHT).max(1));
                 // One extra line for the "more" marker when not every card fits.
                 (rows * board::CARD_HEIGHT + u16::from(needed > rows)).min(avail)
@@ -1415,10 +1542,13 @@ impl App {
         );
         match self.mode {
             Mode::Board => {
-                self.draw_board(f, body, t);
+                self.draw_tiles(f, body, t);
                 self.draw_overview(f, middle, t);
             }
+            Mode::Lanes => self.draw_lanes(f, body, t),
+            Mode::Office => self.draw_tiles(f, body, t),
             Mode::Graph => self.draw_graph(f, body, t),
+            Mode::Timeline => self.draw_timeline(f, body, t),
             Mode::Table => self.draw_table(f, body, t),
             Mode::Tickets => {
                 tickets::draw(f.buffer_mut(), body, &self.dispatcher, &self.tickets, t)
@@ -1506,35 +1636,28 @@ impl App {
         }
     }
 
-    fn draw_board(&mut self, f: &mut Frame, area: Rect, t: f64) {
+    /// The board's cards or the office's desks: a tile per agent in sort order, with agents
+    /// that exited fading out where they were.
+    fn draw_tiles(&mut self, f: &mut Frame, area: Rect, t: f64) {
         let Some(snapshot) = &self.snapshot else {
-            let msg = format!(
-                "{} scanning processes…",
-                SPINNER[(t * 12.0) as usize % SPINNER.len()]
-            );
-            let p = Paragraph::new(msg)
-                .alignment(Alignment::Center)
-                .style(Style::new().fg(theme::MUTED.c()));
-            f.render_widget(
-                p,
-                Rect {
-                    y: area.y + area.height / 2,
-                    height: 1,
-                    ..area
-                },
-            );
+            scanning(f, area, t);
             return;
         };
         if self.view.is_empty() && self.departed.is_empty() {
             board::draw_empty(f.buffer_mut(), area, t);
             return;
         }
+        type Draw = fn(&mut ratatui::buffer::Buffer, Rect, &Card, f64, chrono::DateTime<Utc>);
+        let (tiles, draw): (board::Grid, Draw) = match self.mode {
+            Mode::Office => (office::DESKS, office::draw_desk),
+            _ => (board::CARDS, board::draw_card),
+        };
 
         let grid = area.inner(Margin::new(1, 0));
-        let cols = board::columns(grid.width);
-        let rows = board::visible_rows(grid);
-        self.board_cols = cols;
-        self.board_rows = rows;
+        let cols = tiles.columns(grid.width);
+        let rows = tiles.visible_rows(grid);
+        self.grid_cols = cols;
+        self.grid_rows = rows;
 
         // Live cards in display order, with exited agents fading out where they used to be.
         let mut order: Vec<Slot> = (0..self.view.len()).map(Slot::Live).collect();
@@ -1560,7 +1683,7 @@ impl App {
         let now = snapshot.taken_at.max(Utc::now());
         let selected = self.table.selected();
         for (pos, slot) in order.iter().enumerate() {
-            let Some(rect) = board::card_rect(grid, cols, pos, self.scroll) else {
+            let Some(rect) = tiles.rect(grid, cols, pos, self.scroll) else {
                 continue;
             };
             match *slot {
@@ -1574,7 +1697,7 @@ impl App {
                         selected: selected == Some(i),
                         fx: self.fx(a.pid, i),
                     };
-                    board::draw_card(f.buffer_mut(), rect, &card, t, now);
+                    draw(f.buffer_mut(), rect, &card, t, now);
                 }
                 Slot::Gone(j) => {
                     let d = &self.departed[j];
@@ -1589,7 +1712,7 @@ impl App {
                             exited: Some(progress),
                         },
                     };
-                    board::draw_card(f.buffer_mut(), rect, &card, t, now);
+                    draw(f.buffer_mut(), rect, &card, t, now);
                 }
             }
         }
@@ -1607,7 +1730,7 @@ impl App {
             );
         }
         if self.scroll + rows < total_rows {
-            let y = grid.y + (rows as u16) * board::CARD_HEIGHT;
+            let y = grid.y + (rows as u16) * tiles.height;
             if y < area.bottom() {
                 f.render_widget(
                     Paragraph::new(more(false)).alignment(Alignment::Right),
@@ -1621,41 +1744,34 @@ impl App {
         }
     }
 
+    /// The agents in view in sort order, for the layouts that draw them from nodes.
+    fn nodes(&self) -> Vec<graph::Node<'_>> {
+        let selected = self.selected_pid.filter(|_| self.hub().is_none());
+        self.view
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &idx)| {
+                let a = self.agents().get(idx)?;
+                Some(graph::Node {
+                    agent: a,
+                    selected: selected == Some(a.pid),
+                    fx: self.fx(a.pid, i),
+                })
+            })
+            .collect()
+    }
+
     fn draw_graph(&mut self, f: &mut Frame, area: Rect, t: f64) {
-        let Some(snapshot) = &self.snapshot else {
-            let msg = format!("{} scanning processes…", board::spinner(t));
-            let p = Paragraph::new(msg)
-                .alignment(Alignment::Center)
-                .style(Style::new().fg(theme::MUTED.c()));
-            f.render_widget(
-                p,
-                Rect {
-                    y: area.y + area.height / 2,
-                    height: 1,
-                    ..area
-                },
-            );
+        if self.snapshot.is_none() {
+            scanning(f, area, t);
             return;
-        };
+        }
         if self.view.is_empty() {
             board::draw_empty(f.buffer_mut(), area, t);
             return;
         }
         let hub = self.hub();
-        let selected = self.selected_pid.filter(|_| hub.is_none());
-        let nodes: Vec<graph::Node> = self
-            .view
-            .iter()
-            .enumerate()
-            .map(|(i, &idx)| {
-                let a = &snapshot.agents[idx];
-                graph::Node {
-                    agent: a,
-                    selected: selected == Some(a.pid),
-                    fx: self.fx(a.pid, i),
-                }
-            })
-            .collect();
+        let nodes = self.nodes();
         let order = graph::draw(f.buffer_mut(), area, &nodes, hub, t);
         // The selected provider has no sessions left (or is filtered out).
         if hub.is_some_and(|k| {
@@ -1664,7 +1780,45 @@ impl App {
             self.selected_hub = None;
         }
         self.targets = order.iter().map(|g| (g.area, g.pick)).collect();
-        self.graph_order = order.into_iter().map(|g| g.pick).collect();
+        self.order = order.into_iter().map(|g| g.pick).collect();
+    }
+
+    fn draw_lanes(&mut self, f: &mut Frame, area: Rect, t: f64) {
+        self.lanes.clear();
+        let Some(snapshot) = &self.snapshot else {
+            scanning(f, area, t);
+            return;
+        };
+        if self.view.is_empty() {
+            board::draw_empty(f.buffer_mut(), area, t);
+            return;
+        }
+        let now = snapshot.taken_at.max(Utc::now());
+        let mut scroll = self.lane_scroll;
+        let drawn = lanes::draw(f.buffer_mut(), area, &self.nodes(), &mut scroll, t, now);
+        self.lane_scroll = scroll;
+        self.targets = drawn.targets;
+        self.lanes = drawn.lanes;
+        self.page = drawn.page;
+    }
+
+    fn draw_timeline(&mut self, f: &mut Frame, area: Rect, t: f64) {
+        self.order.clear();
+        let Some(snapshot) = &self.snapshot else {
+            scanning(f, area, t);
+            return;
+        };
+        if self.view.is_empty() {
+            board::draw_empty(f.buffer_mut(), area, t);
+            return;
+        }
+        let now = snapshot.taken_at.max(Utc::now());
+        let mut scroll = self.timeline_scroll;
+        let drawn = timeline::draw(f.buffer_mut(), area, &self.nodes(), &mut scroll, t, now);
+        self.timeline_scroll = scroll;
+        self.targets = drawn.targets;
+        self.order = drawn.order.into_iter().map(Pick::Agent).collect();
+        self.page = drawn.page;
     }
 
     /// Under the board: a lane of recent activity per agent, a feed of changes, and today's
@@ -2119,7 +2273,7 @@ impl App {
             return;
         }
         let filter = self.filter.map(|k| k.label()).unwrap_or("all");
-        let other = self.mode.next().label();
+        let other = self.mode.step(1).label();
         let spans = vec![
             key("q"),
             text("quit"),
@@ -2226,6 +2380,20 @@ fn known_urls(a: &Agent) -> Vec<String> {
         .iter()
         .flat_map(|t| util::find_urls(t).into_iter().map(|r| t[r].to_owned()))
         .collect()
+}
+
+/// Before the first snapshot: a line in the middle of the layout.
+fn scanning(f: &mut Frame, area: Rect, t: f64) {
+    let msg = format!("{} scanning processes…", board::spinner(t));
+    let p = Paragraph::new(msg)
+        .alignment(Alignment::Center)
+        .style(Style::new().fg(theme::MUTED.c()));
+    let line = Rect {
+        y: area.y + area.height / 2,
+        height: 1,
+        ..area
+    };
+    f.render_widget(p, line);
 }
 
 /// The prompt box, docked above the footer.

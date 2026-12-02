@@ -146,7 +146,8 @@ fn packet(dots: &mut Dots, c: &[Pt; 4], u: f64, dir: f64, color: Rgb) {
     }
 }
 
-fn phase_of(pid: u32) -> f64 {
+/// Where an agent's animations start, so agents don't move in step.
+pub fn phase_of(pid: u32) -> f64 {
     f64::from(pid % 97) * 0.731
 }
 
@@ -1174,7 +1175,7 @@ fn fit(s: &str, room: usize) -> Option<String> {
 
 /// One status mark beside a mini mascot: thought bubbles, a turning wheel for a tool,
 /// sparkles, `!`, `✓`, rising `z`.
-fn mark(buf: &mut Buffer, x: u16, y: u16, a: &Agent, t: f64, ph: f64) {
+pub fn mark(buf: &mut Buffer, x: u16, y: u16, a: &Agent, t: f64, ph: f64) {
     let sc = theme::status(a.status);
     let ac = theme::agent(a.kind);
     let bold = Modifier::BOLD;

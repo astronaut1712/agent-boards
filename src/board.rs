@@ -86,27 +86,42 @@ pub struct Card<'a> {
     pub fx: Fx,
 }
 
-pub fn columns(width: u16) -> usize {
-    usize::from((width / CARD_MIN_WIDTH).max(1))
+/// Tiles of one size in reading order, as many to a row as fit: the board's cards, the
+/// office's desks.
+#[derive(Debug, Clone, Copy)]
+pub struct Grid {
+    pub height: u16,
+    pub min_width: u16,
 }
 
-pub fn visible_rows(area: Rect) -> usize {
-    usize::from((area.height / CARD_HEIGHT).max(1))
-}
+pub const CARDS: Grid = Grid {
+    height: CARD_HEIGHT,
+    min_width: CARD_MIN_WIDTH,
+};
 
-/// Where card `index` goes, or `None` when it is scrolled out of view.
-pub fn card_rect(area: Rect, cols: usize, index: usize, scroll: usize) -> Option<Rect> {
-    let (row, col) = (index / cols, index % cols);
-    let row = row.checked_sub(scroll)?;
-    let y = area.y + u16::try_from(row).ok()?.checked_mul(CARD_HEIGHT)?;
-    if y + CARD_HEIGHT > area.bottom() {
-        return None;
+impl Grid {
+    pub fn columns(self, width: u16) -> usize {
+        usize::from((width / self.min_width).max(1))
     }
-    let cols = cols as u16;
-    let col = col as u16;
-    let (base, extra) = (area.width / cols, area.width % cols);
-    let x = area.x + base * col + col.min(extra);
-    Some(Rect::new(x, y, base + u16::from(col < extra), CARD_HEIGHT))
+
+    pub fn visible_rows(self, area: Rect) -> usize {
+        usize::from((area.height / self.height).max(1))
+    }
+
+    /// Where tile `index` goes, or `None` when it is scrolled out of view.
+    pub fn rect(self, area: Rect, cols: usize, index: usize, scroll: usize) -> Option<Rect> {
+        let (row, col) = (index / cols, index % cols);
+        let row = row.checked_sub(scroll)?;
+        let y = area.y + u16::try_from(row).ok()?.checked_mul(self.height)?;
+        if y + self.height > area.bottom() {
+            return None;
+        }
+        let cols = cols as u16;
+        let col = col as u16;
+        let (base, extra) = (area.width / cols, area.width % cols);
+        let x = area.x + base * col + col.min(extra);
+        Some(Rect::new(x, y, base + u16::from(col < extra), self.height))
+    }
 }
 
 pub fn hash(mut x: u64) -> u64 {
@@ -239,9 +254,91 @@ pub fn pose(
     (pose, dx)
 }
 
+/// What an agent says, in a speech bubble or under its name: a short lead (the tool it runs,
+/// `thinking…`, `!`, `✓`) and the rest, each in its color. Either may be empty.
+pub struct Saying {
+    pub lead: String,
+    pub lead_color: Rgb,
+    pub text: String,
+    pub color: Rgb,
+}
+
+pub fn saying(a: &Agent) -> Saying {
+    let sc = theme::status(a.status);
+    let line = |s: &str| util::one_line(s, 300);
+    let detail = a.detail.as_deref().map(line);
+    let say = |lead: String, text: String, color: Rgb| Saying {
+        lead,
+        lead_color: sc,
+        text,
+        color,
+    };
+    // Sub-agents at work say more than their session's own step, as on the cards.
+    if let Some(subs) = view::subagent_summary(a)
+        && matches!(a.status, Status::Working | Status::Waiting | Status::Idle)
+    {
+        return say(
+            String::new(),
+            line(&subs),
+            theme::agent(a.kind).mix(theme::TEXT, 0.45),
+        );
+    }
+    let working = theme::TEXT.mix(sc, 0.3);
+    match a.status {
+        Status::Working => match view::doing(a) {
+            Some(Doing::Thinking) => say(
+                "thinking…".into(),
+                a.title().map(line).unwrap_or_default(),
+                working,
+            ),
+            // The icon tells a command from a read or an edit; other tools keep their name.
+            Some(Doing::Tool { kind, name, arg }) => {
+                let arg = arg.as_deref().map(line).filter(|a| !a.is_empty());
+                let text = match (kind, arg) {
+                    (ToolKind::Other, Some(arg)) => format!("{name} {arg}"),
+                    (_, Some(arg)) => arg,
+                    (_, None) => name,
+                };
+                say(kind.icon().to_owned(), text, working)
+            }
+            None => say(
+                String::new(),
+                detail.unwrap_or_else(|| "busy".into()),
+                working,
+            ),
+        },
+        Status::Input => say(
+            "!".into(),
+            detail.unwrap_or_else(|| "needs your input".into()),
+            sc,
+        ),
+        Status::Waiting => {
+            let reply = a.session.as_ref().and_then(|s| s.last_reply.as_deref());
+            say(
+                "✓".into(),
+                reply
+                    .map(line)
+                    .unwrap_or_else(|| "turn finished, waiting for you".into()),
+                theme::TEXT.mix(sc, 0.25),
+            )
+        }
+        Status::Failed => say("✕".into(), detail.unwrap_or_else(|| "failed".into()), sc),
+        Status::Idle => say(
+            String::new(),
+            a.title().map(line).unwrap_or_else(|| "idle".into()),
+            theme::DIM,
+        ),
+        Status::Running => say(
+            String::new(),
+            detail.unwrap_or_else(|| "no session data".into()),
+            theme::DIM,
+        ),
+    }
+}
+
 /// Little symbols next to the mascot: thought bubbles, a turning wheel for a tool, sparkles,
 /// `!`, `✓`, rising `z`s.
-fn particles(buf: &mut Buffer, x: u16, y: u16, a: &Agent, t: f64, phase: f64, bg: Rgb) {
+pub fn particles(buf: &mut Buffer, x: u16, y: u16, a: &Agent, t: f64, phase: f64, bg: Rgb) {
     let bold = Modifier::BOLD;
     let sc = theme::status(a.status);
     let ac = theme::agent(a.kind);

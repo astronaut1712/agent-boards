@@ -7,9 +7,9 @@ which finished and are waiting for your next prompt, and which are blocked on an
 It works with Claude Code, Codex, Kiro, Gemini CLI and Antigravity (`agy`), and shows other
 agent CLIs as processes. Besides watching, it can:
 
-- show the agents as animated cards, as a graph of providers and their sessions, or as a
-  table, with what each one is doing (thinking, which tool, waiting on you) and its
-  sub-agents
+- show the agents as animated cards, in a lane for each status, at their desks in an office,
+  as a graph of providers and their sessions, on a timeline, or as a table, with what each one
+  is doing (thinking, which tool, waiting on you) and its sub-agents
 - chart each provider's token use over the last 24 hours, 7 days and 30 days
 - type a prompt into an agent that waits, answer its permission prompt, zoom into its
   terminal tab (scroll back, select and copy), jump to that tab, give an agent a name, or
@@ -224,13 +224,16 @@ keys of the view it is pressed in first (the board, a zoomed tab, the web view, 
 agent, `m` asks the master, `!` lists what the guard flagged, `z` (or space) zooms into the
 agent's tab, `o` jumps to that tab in its terminal, `e` gives the agent a name, `w` serves
 the web view and shows its QR code, `n` starts a new agent, `t` opens Jira, `v` (or `tab`)
-cycles board → graph → table, `enter` toggles the details pane, `s` cycles the sort, `f`
-cycles the agent filter, `a` switches the mascots (classic, bots, blobs or critters,
-remembered for next time), `r` refreshes now, `q` quits. The Jira view has keys of its own,
+goes to the next layout (board, lanes, office, graph, timeline, table) and `V` (or
+`shift-tab`) to the one before, `1` to `6` pick one (the dashboard opens in the one it was
+left in), `enter` toggles the details pane, `s` cycles the sort, `f` cycles the agent filter,
+`a` switches the mascots (classic, bots, blobs or critters, remembered for next time), `r`
+refreshes now, `q` quits. The Jira view has keys of its own,
 listed in its footer (see [Jira](#jira-suggesting-and-assigning-tickets)).
 
-The mouse works too: click a card, a table row, or a session or provider in the graph to
-select it, and scroll to move the selection. Web links (`https://…`) in the details pane and
+The mouse works too: click an agent in any layout (a card, a tile in its lane, a desk, a row
+of the timeline or the table, a session or provider in the graph) to select it, and scroll to
+move the selection. Web links (`https://…`) in the details pane and
 in a zoomed tab are underlined, and a click opens them in the browser. In a zoomed tab, drag
 to select text and it is copied; elsewhere, while agent-boards has the mouse, hold `Shift`
 (`Option` in iTerm2) to select text in the terminal.
@@ -264,7 +267,8 @@ long it has been at it. A card that needs your input pulses and its mascot shake
 agents show `✓` and their last reply. Idle mascots sleep, and a failed turn turns the card
 red. New agents fade in, a status change flashes the border, and an agent whose process
 exits fades out in gray for a few seconds. The bottom line of each card shows context usage
-and a CPU sparkline. `v` switches to the graph view, then to a compact table.
+and a CPU sparkline. `v` switches to the next layout: lanes, office, graph, timeline, and a
+compact table.
 
 Under the cards, an overview fills the screen down to the details pane, which sits right
 above the footer:
@@ -279,6 +283,58 @@ above the footer:
   for everything running (agents, tool calls, sub-agents, CPU, memory)
 
 Clicking a lane, a feed line or a waiting agent selects that agent.
+
+### Lanes
+
+A lane for each status, like a kanban board, with the agents that need you on the left:
+
+```
+╭ ◆ Needs you ─────── 1 ╮╭ ● Working ───────── 2 ╮╭ ◔ Waiting ───────── 2 ╮╭ ○ Idle ──────────── 1 ╮
+│▌ ◆ api-server         ││  ⠙ web-app         ▲1 ││  ◔ docs-site          ││  ○ mobile             │
+│▌   kiro · 2m          ││    claude · 3m        ││    gemini · 4m        ││    codex · 3h05m      │
+│▌   ! approve: npm ru… ││    $ npm test -- auth ││    ✓ Updated the get… ││    Push notifications │
+│                       ││                       ││                       ││                       │
+│                       ││  ⠹ billing            ││  ◔ design-system      ││                       │
+│                       ││    codex · 40s        ││    claude · 7m        ││                       │
+│                       ││    thinking… Refacto… ││    ✓ Done: buttons u… ││                       │
+╰───────────────────────╯╰───────────────────────╯╰───────────────────────╯╰───────────────────────╯
+```
+
+Needs you, working, waiting and idle are always there; failed and running appear when an
+agent is in them. Each agent is a tile: its name (with `▲` and a count when the guard
+flagged something), which agent it is and how long it has been in its lane, and what it
+says: the tool it runs with its argument (`$ npm test -- auth`, `± src/auth.ts`),
+`thinking…` and the session title, the approval it waits for, or its last reply. Lanes wide
+enough show each agent's mini mascot beside it. `←` `→` move from lane to lane and `↑` `↓`
+within one. A lane with more agents than fit scrolls, and when the lanes don't fit side by
+side (empty ones give way first) they scroll sideways, with `◀` `▶` on the edges.
+
+### Office
+
+Each agent at its desk, behind a laptop whose lamp is its status:
+
+```
+╭───────────────────── claude ─╮╭─────────────────────── kiro ─╮╭────────────────────── codex ─╮
+│                              ││                              ││        ✓ Updated the         │
+│      $ npm test -- auth      ││  ! approve: npm run migrate  ││  getting-started guide and…  │
+│              ▀               ││              ▀               ││              ▀               │
+│                    ◐         ││             ▄▄▄▄   !         ││           ▄▄▄▄▄▄▄▄ ✓         │
+│            █▀██▀█  $         ││           ▄█▀██▀█▄           ││           █ ▄    █           │
+│           ▀██████▀           ││           ████████           ││           █ ▄▀▄▄ █           │
+│         ▗▄█▄█▄▄█▄█▄▖         ││         ▗▄████████▄▖         ││         ▗▄█▄▄▄▄▄▄█▄▖         │
+│         █████▝▘█████         ││         █████▝▘█████         ││         █████▝▘█████         │
+│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ││ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ││ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│           web-app            ││          api-server          ││          docs-site           │
+│        ⠙ working · 3m        ││         ◆ input · 1m         ││        ◔ waiting · 4m        │
+╰──────────────────────────────╯╰──────────────────────────────╯╰──────────────────────────────╯
+```
+
+The lamp flickers while the agent works and pulses when it needs you, and the desk's border
+pulses pink then, like a card. The speech bubble says what the agent is on (the tool it
+runs, `thinking…` and the session title, the approval it waits for, its last reply or its
+error), as wide as the words; an idle agent sleeps and says nothing. Under the desk are its
+name and how long it has been in its status. The arrow keys move across and down the desks,
+as on the board, and an agent whose process exits fades out at its desk.
 
 ### Graph
 
@@ -352,6 +408,32 @@ selected.
 | Antigravity CLI | token counts in the step metadata of `conversations/<id>.db`, retried generations included |
 
 No costs are shown: the logs don't record them per request.
+
+### Timeline
+
+How long each agent has run, and how long it has been in its status, back from now:
+
+```
+  oldest first                    1d          6h             1h            10m            1m   now
+  ◔ api-gateway              ▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+    claude · waiting · 6m          ┊           ┊              ┊             ┊              ┊
+  ○ mobile                         ▂▂▂▂▂▂▂▂▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+    codex · idle · 9h00m           ┊           ┊              ┊             ┊              ┊
+  ⠙ web-app                        ┊           ┊▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▄▄▄▄▄▄▄▄▄▄▄▄▄
+    claude · working · 3m          ┊           ┊              ┊        ▲    ┊              ┊
+▌ ◆ docs-site                      ┊           ┊              ┊▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▄▄▄▄▄▄▄
+▌   gemini · input · 1m            ┊           ┊              ┊             ┊              ┊
+  ⠹ billing                        ┊           ┊              ┊            ▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▄▄▄▄▄
+    kiro · working · 40s           ┊           ┊              ┊             ┊              ┊
+                                        ▂▂ running   ▄▄ in its status now   ▲ flagged by the guard
+```
+
+One row per agent, the oldest at the top. The thin bar starts when the agent started, the
+thick one when it entered its status, in the status color; a light runs along it while the
+agent works. A `▲` under the bar marks when the guard flagged something. The scale is
+logarithmic, so an agent started a minute ago and one started days ago both read: it reaches
+back to the oldest agent (an hour at least, 30 days at most), with ticks at 1m, 10m, 1h, 6h,
+1d, 3d, 7d and 30d.
 
 ## Starting a new agent
 
