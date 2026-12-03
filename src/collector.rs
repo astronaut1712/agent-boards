@@ -101,14 +101,14 @@ impl Collector {
 
         let mut agents: Vec<Agent> = detected
             .iter()
-            .map(|d| {
-                build_agent(
-                    d,
-                    &procs,
-                    sessions.remove(&d.root),
-                    now,
-                    self.opts.idle_after,
-                )
+            .filter_map(|d| {
+                let session = sessions.remove(&d.root);
+                // An editor's Codex app server with no thread open has no session to show.
+                let server = process::app_server(&procs[&d.root].cmd);
+                if d.kind == AgentKind::Codex && server && session.is_none() {
+                    return None;
+                }
+                Some(build_agent(d, &procs, session, now, self.opts.idle_after))
             })
             .collect();
         names::apply(&mut agents);
@@ -145,13 +145,17 @@ fn build_agent(
     children.sort_by_key(|c| (Reverse(c.started_at), c.pid));
     let cpu: f32 = members.iter().map(|p| p.cpu).sum();
     let (status, detail) = resolve(session.as_ref(), &children, cpu, now, idle_after);
+    let cwd = session
+        .as_ref()
+        .and_then(|s| s.cwd.clone())
+        .or_else(|| root.cwd.clone());
     Agent {
         kind: d.kind,
         pid: d.root,
         status,
         detail,
-        cwd: root.cwd.clone(),
-        project: util::project_name(root.cwd.as_deref()),
+        project: util::project_name(cwd.as_deref()),
+        cwd,
         label: None,
         command: util::one_line(&root.command_line(), 300),
         started_at: util::from_epoch_secs(root.start_time),
@@ -163,6 +167,7 @@ fn build_agent(
         session,
         modes: Vec::new(),
         guard: Vec::new(),
+        editor: d.editor.clone(),
     }
 }
 

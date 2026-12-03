@@ -625,9 +625,14 @@ pub fn draw_card(buf: &mut Buffer, area: Rect, card: &Card, t: f64, now: DateTim
         format!(" {} ", a.kind.label()),
         Style::new().fg(ac.c()).add_modifier(Modifier::BOLD),
     );
+    let host = a
+        .editor
+        .as_ref()
+        .map(|e| format!("{} · ", e.name))
+        .unwrap_or_default();
     let footer = Span::styled(
         format!(
-            " pid {} · up {} ",
+            " {host}pid {} · up {} ",
             a.pid,
             util::fmt_duration(now - a.started_at)
         ),

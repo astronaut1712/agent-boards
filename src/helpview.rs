@@ -52,7 +52,7 @@ fn sections(first: Context) -> Vec<Section> {
                 Key("V shift-tab", "the layout before"),
                 Key("1 … 6", "board lanes office graph timeline table"),
                 Key("z space", "zoom into its terminal tab"),
-                Key("o", "go to its tab in the terminal"),
+                Key("o", "go to its tab, or to its session in VS Code"),
                 Key("p", "type a prompt into it"),
                 Key("e", "give it a name"),
                 Key("m", "ask the master about all agents"),

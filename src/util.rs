@@ -271,6 +271,34 @@ pub fn read_dir(dir: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// The files a process has open, by path: from `/proc` on Linux, from `lsof` elsewhere.
+pub fn open_files(pid: u32) -> Vec<PathBuf> {
+    if cfg!(target_os = "linux") {
+        return read_dir(&PathBuf::from(format!("/proc/{pid}/fd")))
+            .into_iter()
+            .filter_map(|fd| fs::read_link(fd).ok())
+            .collect();
+    }
+    // An app opened from the Finder has no /usr/sbin on its PATH.
+    let lsof = ["/usr/sbin/lsof", "/usr/bin/lsof"]
+        .into_iter()
+        .find(|p| Path::new(p).exists())
+        .unwrap_or("lsof");
+    let Ok(out) = std::process::Command::new(lsof)
+        .args(["-n", "-P", "-p", &pid.to_string(), "-Fn"])
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix('n'))
+        .filter(|l| l.starts_with('/'))
+        .map(PathBuf::from)
+        .collect()
+}
+
 const SECRET_NAMES: [&str; 10] = [
     "TOKEN",
     "SECRET",

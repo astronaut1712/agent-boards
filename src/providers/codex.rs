@@ -20,6 +20,7 @@ use crate::model::{
     SUBAGENT_LINGER_SECS, SUBAGENT_STALE_SECS, SessionInfo, SubAgent, ToolCall, Turn,
     sort_subagents,
 };
+use crate::process;
 use crate::util::{self, content_text, describe_tool, later, parse_ts, str_field};
 
 pub struct Codex {
@@ -49,6 +50,8 @@ struct Rollout {
 #[derive(Default)]
 struct State {
     id: Option<String>,
+    /// The folder the thread works in.
+    cwd: Option<PathBuf>,
     version: Option<String>,
     git_branch: Option<String>,
     model: Option<String>,
@@ -92,14 +95,25 @@ impl Codex {
             return HashMap::new();
         }
         self.refresh_names();
+        // An editor's app server holds open the rollout of each thread it has open; the CLI's
+        // rollouts are matched by folder and time.
+        let (servers, clis): (Vec<ProcCtx>, Vec<ProcCtx>) = procs
+            .iter()
+            .cloned()
+            .partition(|p| process::app_server(p.args));
 
-        let oldest = procs
+        let oldest = clis
             .iter()
             .map(|p| p.started)
             .min()
             .unwrap_or_else(Utc::now);
+        // The servers' sub-agent threads count while they wrote in the last minutes.
+        let oldest = match servers.is_empty() {
+            true => oldest,
+            false => oldest.min(Utc::now() - Duration::seconds(SUBAGENT_STALE_SECS)),
+        };
         // `codex resume` appends to an old rollout, possibly in an old date directory.
-        let resumed = procs
+        let resumed = clis
             .iter()
             .any(|p| p.args.iter().any(|a| a == "resume" || a == "fork"));
         let since = if resumed {
@@ -125,7 +139,24 @@ impl Codex {
         }
 
         let mut paths: HashMap<u32, PathBuf> = HashMap::new();
-        for (cwd, group) in by_cwd(procs) {
+        // The server's session: the thread written last.
+        let sessions_dir = self.home.join("sessions");
+        let sessions_dir = std::fs::canonicalize(&sessions_dir).unwrap_or(sessions_dir);
+        for p in &servers {
+            let newest = util::open_files(p.pid)
+                .into_iter()
+                .filter(|f| {
+                    f.starts_with(&sessions_dir)
+                        && util::file_name(f).starts_with("rollout-")
+                        && f.extension().is_some_and(|e| e == "jsonl")
+                })
+                .filter(|f| self.meta(f).is_some_and(|m| !m.is_sub))
+                .max_by_key(|f| util::mtime(f));
+            if let Some(path) = newest {
+                paths.insert(p.pid, path);
+            }
+        }
+        for (cwd, group) in by_cwd(&clis) {
             let items: Vec<Candidate<PathBuf>> = files
                 .iter()
                 .filter_map(|(f, modified)| {
@@ -172,6 +203,9 @@ impl Codex {
             };
             let mut info = s.info(path, title);
             info.tools = std::mem::take(&mut s.tools);
+            if servers.iter().any(|p| p.pid == *pid) {
+                info.cwd = s.cwd.clone();
+            }
             let candidates = id
                 .as_ref()
                 .and_then(|id| subs_by_parent.get(id))
@@ -350,6 +384,7 @@ impl State {
         match str_field(v, "type") {
             Some("session_meta") => {
                 self.id = str_field(p, "id").map(str::to_owned);
+                self.cwd = str_field(p, "cwd").map(PathBuf::from);
                 self.version = str_field(p, "cli_version").map(str::to_owned);
                 self.git_branch = p
                     .get("git")

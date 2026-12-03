@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+use crate::editor::{self, Editor};
 use crate::model::AgentKind;
 
 #[derive(Debug, Clone)]
@@ -271,7 +272,7 @@ fn is_interpreter(name: &str) -> bool {
 }
 
 /// Returns the agent kind for a process, if it is an agent session.
-fn classify(p: &ProcInfo) -> Option<AgentKind> {
+fn classify(p: &ProcInfo, procs: &HashMap<u32, ProcInfo>) -> Option<AgentKind> {
     let argv0 = p.cmd.first().map(|s| base(s)).unwrap_or("");
     let exe_name = p
         .exe
@@ -296,10 +297,44 @@ fn classify(p: &ProcInfo) -> Option<AgentKind> {
         (sig, p.cmd.get(1..).unwrap_or(&[]))
     };
 
-    let skipped = rest
+    let skips: Vec<&str> = rest
         .iter()
-        .any(|a| COMMON_SKIP.contains(&a.as_str()) || sig.skip_args.contains(&a.as_str()));
-    (!skipped).then_some(sig.kind)
+        .map(String::as_str)
+        .filter(|a| COMMON_SKIP.contains(a) || sig.skip_args.contains(a))
+        .collect();
+    // Codex's app server is a background server for the ChatGPT app, but in an editor it is
+    // the extension's session.
+    let in_editor = || editor_of(p, procs).is_some();
+    let session = skips.is_empty()
+        || (sig.kind == AgentKind::Codex && skips == ["app-server"] && in_editor());
+    session.then_some(sig.kind)
+}
+
+/// Codex's app server, which an editor's extension runs instead of the CLI.
+pub fn app_server(args: &[String]) -> bool {
+    args.iter().skip(1).any(|a| a == "app-server")
+}
+
+/// The program a process runs, as a path when there is one.
+fn program(p: &ProcInfo) -> String {
+    p.exe
+        .as_ref()
+        .map(|e| e.to_string_lossy().into_owned())
+        .or_else(|| p.cmd.first().cloned())
+        .unwrap_or_else(|| p.name.clone())
+}
+
+/// The editor whose extension runs `p`, if one does.
+fn editor_of(p: &ProcInfo, procs: &HashMap<u32, ProcInfo>) -> Option<Editor> {
+    let mut above = Vec::new();
+    let mut cur = p.ppid;
+    while let Some(pid) = cur.filter(|&pid| pid > 1 && above.len() < 4) {
+        let Some(q) = procs.get(&pid) else { break };
+        above.push(program(q));
+        cur = q.ppid;
+    }
+    let above: Vec<&str> = above.iter().map(String::as_str).collect();
+    editor::of(&program(p), &above)
 }
 
 /// One detected agent: the user-facing root process plus everything it spawned.
@@ -311,6 +346,8 @@ pub struct Detected {
     pub members: Vec<u32>,
     /// Root PID of the agent whose process tree this one runs in, if any.
     pub parent: Option<u32>,
+    /// The editor whose extension runs it, instead of a terminal.
+    pub editor: Option<Editor>,
 }
 
 /// Launchers re-exec themselves (npm shims, `gemini` relaunching with a bigger heap,
@@ -321,7 +358,7 @@ const WRAPPER_WINDOW_SECS: u64 = 10;
 pub fn detect(procs: &HashMap<u32, ProcInfo>) -> Vec<Detected> {
     let matched: HashMap<u32, AgentKind> = procs
         .values()
-        .filter_map(|p| classify(p).map(|k| (p.pid, k)))
+        .filter_map(|p| classify(p, procs).map(|k| (p.pid, k)))
         .collect();
 
     // Fold wrapper chains into their top-most process.
@@ -378,6 +415,7 @@ pub fn detect(procs: &HashMap<u32, ProcInfo>) -> Vec<Detected> {
                 root,
                 members,
                 parent: parent_agent(root, procs, &roots),
+                editor: editor_of(&procs[&root], procs),
             }
         })
         .collect();

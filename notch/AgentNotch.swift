@@ -30,13 +30,16 @@ struct Agent: Decodable, Identifiable, Equatable {
     let subagents: Int
     /// What agent-boards' guard flagged, newest first; older agent-boards sends none.
     let findings: [Finding]?
+    /// The editor whose extension runs it (`VS Code`) instead of a terminal; older
+    /// agent-boards sends none.
+    let editor: String?
 
     var id: Int { pid }
     /// What to call it: the name it was given, else its project.
     var title: String { label ?? project }
 
     enum CodingKeys: String, CodingKey {
-        case pid, kind, name, project, label, status, doing, tool, what, since, subagents
+        case pid, kind, name, project, label, status, doing, tool, what, since, subagents, editor
         case toolKind = "tool_kind"
         case findings = "guard"
     }
@@ -94,6 +97,8 @@ struct Peek: Equatable, Identifiable {
     let detail: String?
     /// The outcome of something done from the notch: no buttons, a click opens the agent.
     var note = false
+    /// The editor whose extension runs the agent: it is answered and typed into there.
+    var editor: String? = nil
 
     /// Input wanted, a finished turn, a failed one or a guard alert, from an agent we can reach.
     var hasActions: Bool {
@@ -318,11 +323,11 @@ final class Store: ObservableObject {
                 guard let before = old[a.pid], before.status != a.status else { continue }
                 switch a.status {
                 case "input":
-                    show(Peek(pid: a.pid, status: a.status, title: "\(a.title) needs you", detail: a.what))
+                    show(Peek(pid: a.pid, status: a.status, title: "\(a.title) needs you", detail: a.what, editor: a.editor))
                 case "waiting" where before.status == "working":
-                    show(Peek(pid: a.pid, status: a.status, title: "\(a.title) finished", detail: a.what))
+                    show(Peek(pid: a.pid, status: a.status, title: "\(a.title) finished", detail: a.what, editor: a.editor))
                 case "failed":
-                    show(Peek(pid: a.pid, status: a.status, title: "\(a.title) failed", detail: a.what))
+                    show(Peek(pid: a.pid, status: a.status, title: "\(a.title) failed", detail: a.what, editor: a.editor))
                 default:
                     break
                 }
@@ -352,7 +357,7 @@ final class Store: ObservableObject {
         peek = p
         held = false
         answers = .none
-        if p.hasActions && p.status == "input" { readPrompt(for: p) }
+        if p.hasActions && p.status == "input" && p.editor == nil { readPrompt(for: p) }
         schedule(after: p.hasActions ? (p.status == "input" ? 12 : 8) : 5)
     }
 
@@ -957,6 +962,16 @@ struct PeekActions: View {
         Group {
             if store.replying {
                 replyField
+            } else if let editor = peek.editor, peek.status != "guard" {
+                // Its prompts and replies are in the editor.
+                HStack(spacing: 8) {
+                    Text(peek.status == "input" ? "Answer it in \(editor)" : "Reply to it in \(editor)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.muted)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    open
+                }
             } else if peek.status == "input" {
                 choices
             } else if peek.status == "guard" {
@@ -992,7 +1007,7 @@ struct PeekActions: View {
             store.focus(pid: peek.pid)
             store.dismissPeek()
         }
-        .help("Bring its terminal to the front")
+        .help(peek.editor.map { "Open its session in \($0)" } ?? "Bring its terminal to the front")
     }
 
     @ViewBuilder private var choices: some View {

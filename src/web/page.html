@@ -1306,7 +1306,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     put(c.body,
       put(h("div", {class: "cmain"}),
         h("div", {class: "r1"}, h("span", {class: "proj", text: nameOf(a)}), tag(a)),
-        h("div", {class: "r2"}, h("span", {class: "kind", text: k.name || a.name || a.kind}), a.label ? h("span", {text: a.project}) : null, a.since ? since(a.since) : null, h("span", {text: "pid " + a.pid})),
+        h("div", {class: "r2"}, h("span", {class: "kind", text: k.name || a.name || a.kind}), a.editor ? h("span", {text: "in " + a.editor}) : null, a.label ? h("span", {text: a.project}) : null, a.since ? since(a.since) : null, h("span", {text: "pid " + a.pid})),
         activity(a), subsLine(a), meta(a)),
       flagLine(a));
   }
@@ -2286,13 +2286,13 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     watchPrompt();
     if (!on) return;
     const ta = $("prompt");
-    const busy = BUSY[a.status];
+    const busy = a.editor ? "It runs in " + a.editor + ": type into it and answer it there" : BUSY[a.status];
     ta.placeholder = "Send a prompt to " + nameOf(a);
     $("sendbtn").disabled = !!busy || P.sending || !ta.value.trim();
     // What it said about an answer just given stays a moment, while the status catches up.
     if (P.noteKind === "ok" || P.answering) return;
     let wait = busy;
-    if (a.status === "input") {
+    if (a.status === "input" && !a.editor) {
       if (P.prompt) wait = null;
       else if (!P.asked || recent()) wait = "Reading its prompt\u2026";
     }
@@ -2306,7 +2306,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
 
   function wantsAnswer() {
     const a = current();
-    return !!(STATE && STATE.send && a && a.status === "input" && !expired);
+    return !!(STATE && STATE.send && a && a.status === "input" && !a.editor && !expired);
   }
 
   // Reads the prompt while the agent shows one, and lets it go once it doesn't.
@@ -2429,7 +2429,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     const text = ta.value.trim();
     const a = current();
     const pid = P.pid;
-    if (!text || !a || P.sending || BUSY[a.status]) return;
+    if (!text || !a || P.sending || a.editor || BUSY[a.status]) return;
     P.sending = true;
     $("sendbtn").classList.add("busy");
     composer();

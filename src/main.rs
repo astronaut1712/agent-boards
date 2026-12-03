@@ -4,6 +4,7 @@ mod board;
 mod charts;
 mod collector;
 mod dispatch;
+mod editor;
 mod filters;
 mod graph;
 mod guard;
@@ -303,7 +304,7 @@ fn main() -> Result<()> {
                 tunnel,
             },
         ),
-        Some(Command::Focus { pid }) => focus(pid),
+        Some(Command::Focus { pid }) => focus(opts, pid),
         Some(Command::Run { command }) => run::run(&command),
         Some(Command::New {
             agent,
@@ -389,9 +390,25 @@ fn stream(opts: Options, interval: Duration) -> Result<()> {
     }
 }
 
-/// Brings the terminal pane that hosts an agent to the front.
-fn focus(pid: u32) -> Result<()> {
-    let pane = send::locate(pid)?;
+/// Brings the terminal pane that hosts an agent to the front, or the editor that runs it.
+fn focus(opts: Options, pid: u32) -> Result<()> {
+    let pane = match send::locate(pid) {
+        Ok(pane) => pane,
+        Err(e) => {
+            // Without a terminal it may run in an editor, which opens it.
+            let snapshot = Collector::new(opts).collect();
+            let Some(a) = snapshot
+                .agents
+                .iter()
+                .find(|a| a.pid == pid && a.editor.is_some())
+            else {
+                return Err(e);
+            };
+            let what = editor::open(a)?;
+            println!("opened {what}");
+            return Ok(());
+        }
+    };
     send::focus(&pane)?;
     println!("focused {}", pane.describe());
     Ok(())

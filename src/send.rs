@@ -136,6 +136,16 @@ pub fn locate(pid: u32) -> Result<Pane> {
 /// `locate`, with or without the terminals of `agent-boards run`.
 fn find(pid: u32, runs: bool) -> Result<Pane> {
     let all = ancestry(pid)?;
+    // In an editor's extension there is no terminal to read or type into.
+    if let Some(me) = all.first() {
+        let above: Vec<&str> = all.iter().skip(1).map(|a| a.program.as_str()).collect();
+        if let Some(editor) = crate::editor::of(&me.program, &above) {
+            bail!(
+                "it runs in {}'s extension, not in a terminal: answer it and type into it there",
+                editor.name
+            );
+        }
+    }
     // Only this side of the terminal app the agent runs in. That app may have been started
     // from another terminal and kept its TTY: what is typed there never reaches the agent.
     let edge = all

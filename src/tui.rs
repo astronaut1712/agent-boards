@@ -23,6 +23,7 @@ use crate::board::{self, Card, Fx, Sample};
 use crate::charts;
 use crate::collector::{Collector, Options, Snapshot};
 use crate::dispatch;
+use crate::editor;
 use crate::filters;
 use crate::graph::{self, Pick};
 use crate::guard::Level;
@@ -674,6 +675,14 @@ impl App {
         }
         let Some(a) = self.selected() else { return };
         let who = format!("{} · {}", a.kind.label(), a.name());
+        if let Some(e) = &a.editor {
+            let msg = format!(
+                "{who} runs in {}'s extension: type into it there (o opens it)",
+                e.name
+            );
+            self.notify(msg, true);
+            return;
+        }
         if let Some(why) = send::refusal(a.status) {
             self.notify(format!("{who} {why}"), true);
             return;
@@ -715,6 +724,13 @@ impl App {
         }
         let Some(a) = self.selected() else { return };
         let who = format!("{} · {}", a.kind.label(), a.name());
+        if a.editor.is_some() {
+            match editor::open(a) {
+                Ok(what) => self.notify(format!("opened {what} for {who}"), false),
+                Err(e) => self.notify(format!("could not open {who}: {e:#}"), true),
+            }
+            return;
+        }
         match send::locate(a.pid).and_then(|pane| send::focus(&pane).map(|()| pane)) {
             Ok(pane) => self.notify(format!("went to {who} in {}", pane.describe()), false),
             Err(e) => self.notify(format!("could not go to {who}: {e}"), true),
@@ -939,9 +955,18 @@ impl App {
             self.notify("select a session to preview its tab".into(), true);
             return;
         }
-        if let Some(a) = self.selected() {
-            self.preview = Some(preview::Preview::open(a.pid));
+        let Some(a) = self.selected() else { return };
+        if let Some(e) = &a.editor {
+            let msg = format!(
+                "{} · {} runs in {}'s extension: there is no terminal to zoom into (o opens it)",
+                a.kind.label(),
+                a.name(),
+                e.name
+            );
+            self.notify(msg, true);
+            return;
         }
+        self.preview = Some(preview::Preview::open(a.pid));
     }
 
     fn preview_key(&mut self, key: KeyEvent) {
@@ -2201,10 +2226,17 @@ impl App {
             .as_deref()
             .map(|n| format!(" {n} ·"))
             .unwrap_or_default();
+        // In an editor it isn't the CLI that runs: "Codex in VS Code".
+        let (agent, host) = match &a.editor {
+            Some(e) => (
+                a.kind.display_name().trim_end_matches(" CLI"),
+                format!(" in {}", e.name),
+            ),
+            None => (a.kind.display_name(), String::new()),
+        };
         let title = Span::styled(
             format!(
-                "{named} {}{version} · pid {} · up {} ",
-                a.kind.display_name(),
+                "{named} {agent}{version}{host} · pid {} · up {} ",
                 a.pid,
                 util::fmt_duration(now - a.started_at)
             ),

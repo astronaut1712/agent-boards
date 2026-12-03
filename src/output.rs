@@ -42,6 +42,9 @@ pub(crate) struct StreamAgent<'a> {
     since: Option<i64>,
     /// Sub-agents at work.
     subagents: usize,
+    /// The editor whose extension runs it (`VS Code`), instead of a terminal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    editor: Option<&'a str>,
     /// What the guard flagged, newest first (the last few).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     guard: Vec<StreamFinding<'a>>,
@@ -91,6 +94,7 @@ pub(crate) fn stream_agent(a: &Agent) -> StreamAgent<'_> {
         what: what.filter(|w| !w.is_empty()),
         since: since.map(|t| t.timestamp()),
         subagents: s.map_or(0, |s| s.running_subagents().count()),
+        editor: a.editor.as_ref().map(|e| e.name.as_str()),
         guard: a
             .guard
             .iter()

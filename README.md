@@ -1027,6 +1027,24 @@ for its buttons. It uses well under 1% CPU.
 
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured.
 
+### In VS Code
+
+The Claude Code and Codex extensions for VS Code (and for the editors made from it, such as
+Cursor, Windsurf or Antigravity) run their agent without a terminal, and agent-boards shows
+those sessions too, with what they are doing, what they wait on and their sub-agents, as for
+the CLIs. They are marked with the editor (`VS Code · pid 4242` under a card, `Claude Code in
+VS Code` over the details). `o` (or `agent-boards focus`, or the notch's Open button) opens
+the session in the editor, through the link the extension takes
+(`vscode://anthropic.claude-code/open?session=…`, `vscode://openai.chatgpt/local/…`). There
+is no terminal to read or type into, so prompts, answers and zooming are for the editor
+itself: the dashboard, the web view and the notch say so instead of trying.
+
+Claude Code's extension runs one `claude` process per open session, so each is an agent of
+its own; a permission prompt shows as `input` there too. Codex's extension runs one
+`codex app-server` for the window, holding the threads it has open, and the agent shows the
+thread written to last; until a message is sent in a thread there is nothing to show. The
+ChatGPT app runs `codex app-server` too, for its own Codex; those servers are left out.
+
 ## Status
 
 | Status | Meaning |

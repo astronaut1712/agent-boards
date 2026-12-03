@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
+pub use crate::editor::Editor;
 pub use crate::guard::Finding;
 
 /// The agent CLIs we know how to detect.
@@ -196,6 +197,10 @@ pub struct SessionInfo {
     /// Set when a pending tool call may actually be an approval prompt the log can't show (Codex).
     #[serde(skip)]
     pub infer_approval: bool,
+    /// The folder the session works in, when the process runs elsewhere (Codex's app server
+    /// in an editor runs in `/`, each of its threads in a folder of its own).
+    #[serde(skip)]
+    pub cwd: Option<PathBuf>,
     /// Helper agents this session spawned: running ones first, then recently finished ones.
     pub subagents: Vec<SubAgent>,
     /// The permission mode, sandbox and approval policy its log reports (Claude Code's
@@ -317,6 +322,9 @@ pub struct Agent {
     /// What the guard flagged, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub guard: Vec<Finding>,
+    /// The editor whose extension runs it, instead of a terminal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor: Option<Editor>,
 }
 
 impl Agent {
