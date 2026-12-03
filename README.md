@@ -218,18 +218,18 @@ agent-boards -s recent          # sort: attention (default), recent, agent, proj
 agent-boards -i 1000            # refresh every second (default: 1500 ms)
 ```
 
-Dashboard keys: `h` (or `?`) shows every key, and what the marks on screen mean, with the
-keys of the view it is pressed in first (the board, a zoomed tab, the web view, Jira). Arrows
-(or `j`, `k`, `l`) move between agents, `p` types a prompt for the selected
-agent, `m` asks the master, `!` lists what the guard flagged, `z` (or space) zooms into the
-agent's tab, `o` jumps to that tab in its terminal, `e` gives the agent a name, `w` serves
-the web view and shows its QR code, `n` starts a new agent, `t` opens Jira, `v` (or `tab`)
-goes to the next layout (board, lanes, office, graph, timeline, table) and `V` (or
-`shift-tab`) to the one before, `1` to `6` pick one (the dashboard opens in the one it was
+Dashboard keys: `h` (or `?`) shows every key, and what the marks on screen mean, with the keys
+of the view it is pressed in first (the board, a zoomed tab, the web view, Jira). Arrows (or
+`j`, `k`, `l`) move between agents, `p` types a prompt for the selected agent, `m` asks the
+master, `!` lists what the guard flagged, `z` (or space) zooms into the agent's tab (where
+typing writes a prompt to it), `o` jumps to that tab in its terminal, `e` gives the agent a
+name, `w` serves the web view and shows its QR code, `n` starts a new agent, `t` opens Jira,
+`v` (or `tab`) goes to the next layout (board, lanes, office, graph, timeline, table) and `V`
+(or `shift-tab`) to the one before, `1` to `6` pick one (the dashboard opens in the one it was
 left in), `enter` toggles the details pane, `s` cycles the sort, `f` cycles the agent filter,
 `a` switches the mascots (classic, bots, blobs or critters, remembered for next time), `r`
-refreshes now, `q` quits. The Jira view has keys of its own,
-listed in its footer (see [Jira](#jira-suggesting-and-assigning-tickets)).
+refreshes now, `q` quits. The Jira view has keys of its own, listed in its footer (see
+[Jira](#jira-suggesting-and-assigning-tickets)).
 
 The mouse works too: click an agent in any layout (a card, a tile in its lane, a desk, a row
 of the timeline or the table, a session or provider in the graph) to select it, and scroll to
@@ -464,20 +464,27 @@ agent-boards new --list                             # agents and recent folders,
 ## Zooming into an agent's tab
 
 Press `z` (or space) on an agent to see its terminal tab enlarged and live, colors and all,
-as it reads a few times a second (WezTerm's `cli get-text`, tmux's `capture-pane`). `←`/`→`
-switch to the other agents, `p` types a prompt to it, `e` names it, `enter` (or `o`) jumps to
-the real tab and `esc` closes. It works for agents running in WezTerm, tmux, Terminal, iTerm2
-or kitty, or started with `agent-boards run` (Terminal and iTerm2 give plain text, without
-colors; Ghostty doesn't let its tabs be read).
+as it reads a few times a second (WezTerm's `cli get-text`, tmux's `capture-pane`). It works
+for agents running in WezTerm, tmux, Terminal, iTerm2 or kitty, or started with
+`agent-boards run` (Terminal and iTerm2 give plain text, without colors; Ghostty doesn't let
+its tabs be read).
 
-- **scroll back**: the wheel, `↑`/`↓` (`k`/`j`), `PgUp`/`PgDn` and `g` (the top) go back
-  through what the tab printed, reading its scrollback 500 lines at a time up to 3,000.
-  Scrolled up, the view holds still to be read and says how far back it is; `G` or `End`, or
-  scrolling back down to the end, follows the output again
+- **prompt it**: just type. What you type goes into a prompt box under the tab (pasting
+  works too) and `enter` sends it, while the tab stays in view to watch the agent take it.
+  An agent that is working, or waits on its own prompt, gets nothing: the box keeps what you
+  typed, to send once the agent waits. `esc` clears the box
+- **move around**: `←`/`→` switch to the other agents, `enter` (or `ctrl-o`) with nothing
+  typed jumps to the real tab, `ctrl-e` names the agent, `?` shows the keys, and `esc` (or
+  `space` with nothing typed) closes. Letters type, so the zoom's own keys are the ones that
+  don't
+- **scroll back**: the wheel, `↑`/`↓`, `PgUp`/`PgDn` and `Home` (the top) go back through
+  what the tab printed, reading its scrollback 500 lines at a time up to 3,000. Scrolled up,
+  the view holds still to be read and says how far back it is; `End`, or scrolling back down
+  to the end, follows the output again
 - **select and copy**: drag across the text to select it (it holds still meanwhile); letting
-  go copies it, and `y` copies it again, or copies what is in view when nothing is selected.
-  `esc` clears the selection. It goes to the clipboard (`pbcopy`, `wl-copy`, `xclip` or
-  `xsel`), or, over SSH, to your own terminal's with an OSC 52 escape (through tmux's
+  go copies it, and `ctrl-y` copies it again, or copies what is in view when nothing is
+  selected. `esc` clears the selection. It goes to the clipboard (`pbcopy`, `wl-copy`, `xclip`
+  or `xsel`), or, over SSH, to your own terminal's with an OSC 52 escape (through tmux's
   `load-buffer -w` inside tmux)
 - **links**: a click on a web link opens it: one written out in the text (joined again when
   the tab wrapped it), or a hyperlink the agent printed behind a label. Links to files aren't
@@ -511,10 +518,11 @@ agent-boards send 25085 "run the tests again and fix what fails"
 agent-boards send --dry-run 25085 x     # only show which pane would receive it
 ```
 
-In the dashboard, select a card and press `p`, type (or paste) the prompt, and press `enter`.
-Sending is refused while the agent is working or showing its own permission prompt or
-question, because the keystrokes would interrupt it or answer that prompt; `send --force`
-overrides this. The next section has what works in which terminal.
+In the dashboard, select a card and press `p`, type (or paste) the prompt, and press `enter`;
+in a zoomed tab, just type. Sending is refused while the agent is working or showing its own
+permission prompt or question, because the keystrokes would interrupt it or answer that
+prompt (the box keeps the text until then); `send --force` overrides this. The next section
+has what works in which terminal.
 
 ## Other terminals
 

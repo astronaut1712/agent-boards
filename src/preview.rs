@@ -15,7 +15,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget};
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::ansi;
 use crate::board;
@@ -390,8 +390,16 @@ impl Preview {
         Mouse::Nothing
     }
 
-    /// Draws the pane, with the selection and its web links marked.
-    pub fn draw(&mut self, buf: &mut Buffer, area: Rect, agent: Option<&Agent>, t: f64) {
+    /// Draws the pane, with the selection and its web links marked, and its keys along the
+    /// bottom unless `keys` is false: a prompt box docked under it has keys of its own.
+    pub fn draw(
+        &mut self,
+        buf: &mut Buffer,
+        area: Rect,
+        agent: Option<&Agent>,
+        keys: bool,
+        t: f64,
+    ) {
         if area.width < 20 || area.height < 5 {
             self.shown = None;
             return;
@@ -447,19 +455,38 @@ impl Preview {
         } else {
             format!(" {} reading the pane ", board::spinner(t))
         };
-        let hints = if self.select.is_some() {
-            " y copy again · esc clear · end back to live · h help "
+        // The full hints, or the short ones when they don't fit along the border.
+        let hints: [&str; 2] = if self.select.is_some() {
+            [
+                " ctrl-y copy again · esc clear · end back to live · ? keys ",
+                " ctrl-y copy · esc clear · ? keys ",
+            ]
         } else if self.paused() {
-            " ↑↓ pgup pgdn scroll · end back to live · drag to select · y copy · h help · esc close "
+            [
+                " type to prompt · ↑↓ pgup pgdn scroll · end back to live · drag to select · ctrl-y copy · ? keys · esc close ",
+                " type to prompt · end back to live · ? keys · esc close ",
+            ]
         } else {
-            " wheel/↑↓ scroll · drag to select · enter go to the tab · p prompt · e rename · ←→ other agents · h help · esc close "
+            [
+                " type to prompt · wheel/↑↓ scroll · drag to select · enter go to the tab · ←→ other agents · ? keys · esc close ",
+                " type to prompt · ↑↓ scroll · enter go to the tab · ? keys · esc close ",
+            ]
         };
-        let block = Block::bordered()
+        let room = usize::from(area.width.saturating_sub(2));
+        let hints = if hints[0].width() <= room {
+            hints[0]
+        } else {
+            hints[1]
+        };
+        let mut block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(ac.c()))
             .title(title)
-            .title_top(Line::styled(state, Style::new().fg(theme::DIM.c())).right_aligned())
-            .title_bottom(Line::styled(hints, Style::new().fg(theme::DIM.c())).right_aligned());
+            .title_top(Line::styled(state, Style::new().fg(theme::DIM.c())).right_aligned());
+        if keys {
+            block = block
+                .title_bottom(Line::styled(hints, Style::new().fg(theme::DIM.c())).right_aligned());
+        }
         Clear.render(area, buf);
         let inner = block.inner(area);
         block.render(area, buf);

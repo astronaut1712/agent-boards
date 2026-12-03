@@ -161,6 +161,8 @@ struct Compose {
     /// Cursor position, in characters.
     cursor: usize,
     purpose: Purpose,
+    /// Typed in a zoomed tab: once its text is gone, the keys work the zoom again.
+    zoom: bool,
 }
 
 impl Compose {
@@ -448,6 +450,8 @@ impl App {
                         p.paste(&text);
                     } else if let Some(c) = &mut self.compose {
                         c.insert(&text);
+                    } else if self.preview.is_some() {
+                        self.type_prompt(&text);
                     }
                     continue;
                 }
@@ -693,6 +697,7 @@ impl App {
             text: String::new(),
             cursor: 0,
             purpose: Purpose::Prompt,
+            zoom: false,
         });
     }
 
@@ -713,6 +718,7 @@ impl App {
             purpose: Purpose::Rename {
                 started: a.started_at.timestamp(),
             },
+            zoom: false,
         });
     }
 
@@ -833,6 +839,19 @@ impl App {
                     return;
                 }
                 if c.text.trim().is_empty() {
+                    self.compose = Some(c);
+                    return;
+                }
+                // It may have started working since the box opened (typing ahead in a
+                // zoomed tab, say): what was typed stays for later.
+                let status = self
+                    .agents()
+                    .iter()
+                    .find(|a| a.pid == c.pid)
+                    .map(|a| a.status);
+                if let Some(why) = status.and_then(send::refusal) {
+                    self.notify(format!("{} {why}", c.who), true);
+                    self.compose = Some(c);
                     return;
                 }
                 let result = send::locate(c.pid).and_then(|pane| {
@@ -844,10 +863,18 @@ impl App {
                         self.notify(format!("sent to {} via {}", c.who, pane.describe()), false);
                         let _ = wake.send(());
                     }
-                    Err(e) => self.notify(format!("could not send to {}: {e}", c.who), true),
+                    Err(e) => {
+                        self.notify(format!("could not send to {}: {e}", c.who), true);
+                        self.compose = Some(c);
+                    }
                 }
             }
-            KeyCode::Backspace => c.backspace(),
+            KeyCode::Backspace => {
+                c.backspace();
+                if c.zoom && c.text.is_empty() {
+                    self.compose = None;
+                }
+            }
             KeyCode::Delete => c.delete(),
             KeyCode::Left => c.cursor = c.cursor.saturating_sub(1),
             KeyCode::Right => c.cursor = (c.cursor + 1).min(c.text.chars().count()),
@@ -969,41 +996,71 @@ impl App {
         self.preview = Some(preview::Preview::open(a.pid));
     }
 
+    /// Keys in a zoomed tab. What types text starts a prompt for the agent there, so the
+    /// zoom's own keys are the ones that don't (and `?`, which seldom starts a prompt).
     fn preview_key(&mut self, key: KeyEvent) {
         let Some(p) = &mut self.preview else { return };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
             // Esc lets go of a selection first.
             KeyCode::Esc if p.unselect() => {}
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('z') | KeyCode::Char(' ') => {
-                self.preview = None;
-            }
-            KeyCode::Enter | KeyCode::Char('o') => {
-                let pane = p.pane().cloned();
-                self.preview = None;
-                if let Some(pane) = pane
-                    && let Err(e) = send::focus(&pane)
-                {
-                    self.notify(format!("could not switch to the tab: {e}"), true);
-                }
-            }
-            KeyCode::Char('p') => self.open_compose(),
-            KeyCode::Char('e') => self.open_rename(),
-            KeyCode::Char('y') => {
+            KeyCode::Esc => self.preview = None,
+            KeyCode::Enter => self.preview_go(),
+            KeyCode::Char('o') if ctrl => self.preview_go(),
+            KeyCode::Char('e') if ctrl => self.open_rename(),
+            KeyCode::Char('y') if ctrl => {
                 let text = p.copy_text();
                 self.copy(&text);
             }
-            KeyCode::Up | KeyCode::Char('k') => p.scroll(1),
-            KeyCode::Down | KeyCode::Char('j') => p.scroll(-1),
+            KeyCode::Up => p.scroll(1),
+            KeyCode::Down => p.scroll(-1),
             KeyCode::PageUp => p.page(true),
             KeyCode::PageDown => p.page(false),
-            KeyCode::Home | KeyCode::Char('g') => p.top(),
-            KeyCode::End | KeyCode::Char('G') => p.live(),
+            KeyCode::Home => p.top(),
+            KeyCode::End => p.live(),
             KeyCode::Left => self.preview_step(-1),
-            KeyCode::Right | KeyCode::Char('l') => self.preview_step(1),
-            KeyCode::Char('h') | KeyCode::Char('?') => {
+            KeyCode::Right => self.preview_step(1),
+            KeyCode::F(1) | KeyCode::Char('?') if !ctrl && !alt => {
                 self.help = Some(Help::open(helpview::Context::Zoom));
             }
+            // Space opened the zoom, and closes it again while nothing is typed.
+            KeyCode::Char(' ') if !ctrl && !alt => self.preview = None,
+            KeyCode::Char(ch) if !ctrl && !alt => self.type_prompt(&ch.to_string()),
             _ => {}
+        }
+    }
+
+    /// From a zoomed tab to the real one.
+    fn preview_go(&mut self) {
+        let Some(p) = self.preview.take() else { return };
+        if let Some(pane) = p.pane()
+            && let Err(e) = send::focus(pane)
+        {
+            self.notify(format!("could not switch to the tab: {e}"), true);
+        }
+    }
+
+    /// Typing (or pasting) in a zoomed tab: a prompt for the agent there, sent with Enter.
+    fn type_prompt(&mut self, text: &str) {
+        let Some(pid) = self.preview.as_ref().map(|p| p.pid) else {
+            return;
+        };
+        let Some(a) = self.agents().iter().find(|a| a.pid == pid) else {
+            self.notify("it has exited: there is nothing to prompt".into(), true);
+            return;
+        };
+        let mut c = Compose {
+            pid,
+            who: format!("{} · {}", a.kind.label(), a.name()),
+            text: String::new(),
+            cursor: 0,
+            purpose: Purpose::Prompt,
+            zoom: true,
+        };
+        c.insert(text);
+        if !c.text.is_empty() {
+            self.compose = Some(c);
         }
     }
 
@@ -1593,9 +1650,11 @@ impl App {
             p.tick();
             let pid = p.pid;
             // Everything between the header and the footer.
+            // A prompt being typed docks under it rather than over its last rows.
+            let docked = if self.compose.is_some() { 3 } else { 0 };
             let zoom = Rect {
                 y: area.y + 1,
-                height: area.height.saturating_sub(2),
+                height: area.height.saturating_sub(2 + docked),
                 ..area
             };
             let agent = self
@@ -1603,7 +1662,7 @@ impl App {
                 .as_ref()
                 .and_then(|s| s.agents.iter().find(|a| a.pid == pid));
             // It covers the details pane, whose links can't be clicked then.
-            p.draw(f.buffer_mut(), zoom, agent, t);
+            p.draw(f.buffer_mut(), zoom, agent, docked == 0, t);
             self.links.clear();
         }
         if let Some(c) = &self.compose {
