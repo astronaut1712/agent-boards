@@ -390,6 +390,15 @@ final class Store: ObservableObject {
         run(["focus", String(pid)])
     }
 
+    /// Brings the dashboard's tab to the front, or starts the dashboard in a new tab.
+    func openDashboard() {
+        call(["focus"]) { [weak self] ok, out in
+            if !ok {
+                self?.show(Peek(pid: 0, status: "failed", title: "could not open the dashboard", detail: out))
+            }
+        }
+    }
+
     // MARK: Actions on a peek
 
     @Published var answers: Answers = .none
@@ -597,8 +606,15 @@ final class Store: ObservableObject {
     }
 
     /// The tools agent-boards calls (`wezterm`, `tmux`) live outside a Finder app's `PATH`.
+    /// Started from a terminal, the app gets that terminal's environment (`open` passes it
+    /// on) without running in it: the variables naming its pane go, so that new tabs open
+    /// where you are rather than next to that pane (closed by now, maybe) and WezTerm comes
+    /// to the front.
     static func environment() -> [String: String] {
         var env = ProcessInfo.processInfo.environment
+        for name in ["WEZTERM_PANE", "WEZTERM_UNIX_SOCKET", "TMUX", "TMUX_PANE"] {
+            env.removeValue(forKey: name)
+        }
         let extra = [
             "/opt/homebrew/bin", "/usr/local/bin", "\(NSHomeDirectory())/.cargo/bin", "/usr/bin",
             "/bin", "/usr/sbin", "/sbin",
@@ -1153,10 +1169,19 @@ struct Expanded: View {
                         Text("new agent")
                             .foregroundStyle(.white)
                     } else {
-                        Image(systemName: "sparkles")
-                            .foregroundStyle(Palette.provider("kiro"))
-                        Text("agents")
-                            .foregroundStyle(.white)
+                        // A click on the title brings up the dashboard.
+                        HStack(spacing: 8) {
+                            Image(systemName: "sparkles")
+                                .foregroundStyle(Palette.provider("kiro"))
+                            Text("agents")
+                                .foregroundStyle(.white)
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            store.openDashboard()
+                            state.expanded = false
+                        }
+                        .help("Open the agent-boards dashboard")
                         Button {
                             store.loadChoices()
                             state.creating = true

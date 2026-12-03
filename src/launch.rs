@@ -465,6 +465,18 @@ fn quote(s: &str) -> String {
 
 /// Opens a new tab in `dir` and types `command` into it.
 pub fn spawn(dir: &Path, command: &str) -> Result<Launched> {
+    open_tab(dir, command, true)
+}
+
+/// Opens a new tab in the home folder that runs the dashboard (this program).
+pub fn board() -> Result<Launched> {
+    let me = std::env::current_exe().context("finding agent-boards itself")?;
+    open_tab(&util::home(), &quote(&me.to_string_lossy()), false)
+}
+
+/// `spawn`; `agent` says whether it is an agent, which goes through `agent-boards run` in
+/// Terminal.app so that it can be read and typed into there too.
+fn open_tab(dir: &Path, command: &str, agent: bool) -> Result<Launched> {
     if !dir.is_dir() {
         bail!("{} is not a folder", dir.display());
     }
@@ -520,10 +532,9 @@ pub fn spawn(dir: &Path, command: &str) -> Result<Launched> {
             })
         }
         Host::Terminal => {
-            // Through `agent-boards run`, so the agent can be read and typed into there too.
             let wrapped = match std::env::current_exe() {
-                Ok(me) => format!("{} run {command}", quote(&me.to_string_lossy())),
-                Err(_) => command.to_owned(),
+                Ok(me) if agent => format!("{} run {command}", quote(&me.to_string_lossy())),
+                _ => command.to_owned(),
             };
             let line = format!("cd {} && {wrapped}", quote(&cwd));
             let script = line.replace('\\', "\\\\").replace('"', "\\\"");

@@ -205,6 +205,7 @@ agent-boards list --json        # machine-readable, e.g. for a status bar
 agent-boards stream             # one JSON line per refresh, for other programs (see Notch)
 agent-boards serve              # a web view with a QR code to open it (see Web view)
 agent-boards focus <pid>        # bring the agent's terminal tab to the front
+agent-boards focus              # bring the dashboard's tab to the front (a new one if none runs)
 agent-boards send <pid> "text"  # type a prompt into a waiting agent (see Sending a prompt)
 agent-boards answer <pid>       # the choices of the prompt the agent shows; `answer <pid> 2` picks one
 agent-boards run claude         # run an agent so all of this works in any terminal (see Other terminals)
@@ -995,8 +996,9 @@ Agent Notch shows your agents in the MacBook notch, like the iPhone's Dynamic Is
   looks like a plain notch
 - **hover** over it to open the list of agents: what each is doing (the tool and its
   argument, or `thinking...`), sub-agents at work and how long. Click one to jump to its
-  terminal tab (see [Other terminals](#other-terminals)), or `+` to start a new agent in a
-  recent folder or one you choose in Finder (see
+  terminal tab (see [Other terminals](#other-terminals)), the title (`agents`) to bring up
+  the dashboard's tab (or a new tab that runs the dashboard when none is running), or `+`
+  to start a new agent in a recent folder or one you choose in Finder (see
   [Starting a new agent](#starting-a-new-agent))
 - **when an agent finishes its turn, needs input or fails**, a line drops out of the notch
   with buttons to deal with it there; it stays while the pointer is on it:

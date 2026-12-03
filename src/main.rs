@@ -41,6 +41,7 @@ mod web;
 mod webview;
 
 use std::io::IsTerminal;
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -125,10 +126,14 @@ enum Command {
         tunnel: bool,
     },
     /// Bring the terminal tab that hosts an agent to the front (tmux, WezTerm, Terminal, iTerm2,
-    /// Ghostty, kitty; with `agent-boards run`, its terminal app)
+    /// Ghostty, kitty; with `agent-boards run`, its terminal app). Without a PID, the
+    /// dashboard's tab, or a new tab that runs the dashboard when none is running
     Focus {
         /// PID of the agent, as shown by `agent-boards list`
-        pid: u32,
+        pid: Option<u32>,
+        /// Only show which tab would come to the front
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Jira tickets and which agent could take each (see README: Jira)
     Jira {
@@ -304,7 +309,7 @@ fn main() -> Result<()> {
                 tunnel,
             },
         ),
-        Some(Command::Focus { pid }) => focus(opts, pid),
+        Some(Command::Focus { pid, dry_run }) => focus(opts, pid, dry_run),
         Some(Command::Run { command }) => run::run(&command),
         Some(Command::New {
             agent,
@@ -391,27 +396,100 @@ fn stream(opts: Options, interval: Duration) -> Result<()> {
 }
 
 /// Brings the terminal pane that hosts an agent to the front, or the editor that runs it.
-fn focus(opts: Options, pid: u32) -> Result<()> {
+fn focus(opts: Options, pid: Option<u32>, dry_run: bool) -> Result<()> {
+    let Some(pid) = pid else {
+        return focus_dashboard(dry_run);
+    };
     let pane = match send::locate(pid) {
         Ok(pane) => pane,
         Err(e) => {
             // Without a terminal it may run in an editor, which opens it.
             let snapshot = Collector::new(opts).collect();
-            let Some(a) = snapshot
-                .agents
-                .iter()
-                .find(|a| a.pid == pid && a.editor.is_some())
-            else {
+            let found = snapshot.agents.iter().find_map(|a| {
+                let ed = a.editor.as_ref().filter(|_| a.pid == pid)?;
+                Some((a, ed))
+            });
+            let Some((a, ed)) = found else {
                 return Err(e);
             };
+            if dry_run {
+                println!("would open it in {}", ed.name);
+                return Ok(());
+            }
             let what = editor::open(a)?;
             println!("opened {what}");
             return Ok(());
         }
     };
+    if dry_run {
+        println!("would focus {}", pane.describe());
+        return Ok(());
+    }
     send::focus(&pane)?;
     println!("focused {}", pane.describe());
     Ok(())
+}
+
+/// `focus` without a pid: the dashboard's tab (the newest one's, when several run), or a new
+/// tab that runs the dashboard.
+fn focus_dashboard(dry_run: bool) -> Result<()> {
+    let mut failed = None;
+    for pid in dashboards() {
+        match send::locate(pid) {
+            Ok(pane) if dry_run => {
+                println!(
+                    "would focus the dashboard (pid {pid}) in {}",
+                    pane.describe()
+                );
+                return Ok(());
+            }
+            Ok(pane) => {
+                send::focus(&pane)?;
+                println!("focused the dashboard (pid {pid}) in {}", pane.describe());
+                return Ok(());
+            }
+            Err(e) => {
+                failed.get_or_insert((pid, e));
+            }
+        }
+    }
+    // One runs where its tab can't be found: a second one wouldn't help.
+    if let Some((pid, e)) = failed {
+        bail!("the dashboard (pid {pid}) can't be brought to the front: {e:#}");
+    }
+    if dry_run {
+        println!("no dashboard is running: would start one in a new tab");
+        return Ok(());
+    }
+    let launched = launch::board()?;
+    println!("started the dashboard in a new {}", launched.place);
+    Ok(())
+}
+
+/// The dashboards running on this machine, newest first.
+fn dashboards() -> Vec<u32> {
+    let me = std::process::id();
+    let mut found: Vec<(u64, u32)> = process::Scanner::new()
+        .scan()
+        .into_values()
+        .filter(|p| p.pid != me && is_dashboard(&p.cmd, p.exe.as_deref()))
+        .map(|p| (p.start_time, p.pid))
+        .collect();
+    found.sort_unstable_by(|a, b| b.cmp(a));
+    found.into_iter().map(|(_, pid)| pid).collect()
+}
+
+/// Whether a command line runs agent-boards' dashboard: agent-boards with no command, or
+/// `watch`.
+fn is_dashboard(cmd: &[String], exe: Option<&Path>) -> bool {
+    let ours = |p: &Path| p.file_name().is_some_and(|n| n == "agent-boards");
+    let named = exe.is_some_and(ours) || cmd.first().is_some_and(|a| ours(Path::new(a)));
+    named
+        && !cmd.is_empty()
+        && matches!(
+            Cli::try_parse_from(cmd).map(|c| c.command),
+            Ok(None | Some(Command::Watch))
+        )
 }
 
 /// `agent-boards guard`: what the guard flags in the running agents' recent logs and
