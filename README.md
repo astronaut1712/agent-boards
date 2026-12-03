@@ -571,7 +571,9 @@ When an agent shows its own permission prompt or question (status `input`), `ans
 the choices off its screen and picks one the way you would: it moves the highlight with the
 arrow keys and presses Enter only once the screen shows the highlight on that choice, so a
 prompt that doesn't react gets no Enter. Lists without a highlight get the choice's number;
-`[y/n/t]` prompts get the letter and Enter. The notch's buttons and the web view use it.
+`[y/n/t]` prompts get the letter and Enter. Menus without numbers, such as Kiro CLI's
+approval (`❯ Allow once`, `Deny once`, …), are numbered from the top and answered the same
+way, the highlight first. The notch's buttons and the web view use it.
 
 ```sh
 agent-boards answer 25085          # Do you want to proceed?  ❯ 1 Yes  2 Yes, and don't ask…  3 No…

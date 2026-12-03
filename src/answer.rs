@@ -84,13 +84,19 @@ fn item(line: &str) -> Option<(bool, u32, &str)> {
 }
 
 /// The prompt at the bottom of the screen, if there is one: a numbered list of two or more
-/// choices close to the last line, or a `[y/n]` question on one of the last lines.
+/// choices close to the last line, a `[y/n]` question on one of the last lines, or a menu
+/// without numbers above a footer that says how to use it.
 pub fn read(screen: &str) -> Option<Prompt> {
     let lines: Vec<&str> = screen.lines().collect();
     let last = lines.iter().rposition(|l| !strip(l).is_empty())?;
     if let Some(p) = letters(&lines, last) {
         return Some(p);
     }
+    numbered(&lines, last).or_else(|| menu(&lines, last))
+}
+
+/// A numbered list of two or more choices, ending close to the last line.
+fn numbered(lines: &[&str], last: usize) -> Option<Prompt> {
     let end = (last.saturating_sub(BELOW)..=last)
         .rev()
         .find(|&i| item(lines[i]).is_some())?;
@@ -162,6 +168,137 @@ fn question(above: &[&str]) -> Option<String> {
         .find(|l| l.ends_with('?'))
         .or(near.first())
         .map(|l| util::truncate(l, 200))
+}
+
+/// Marks of the highlighted line in a menu without numbers.
+const POINTER: [char; 4] = ['❯', '›', '>', '▸'];
+
+/// Columns before a line's text; `None` for a blank line.
+fn indent(line: &str) -> Option<usize> {
+    let text = line.trim_start();
+    (!text.is_empty()).then(|| line.chars().count() - text.chars().count())
+}
+
+/// The highlighted line of a menu (`  ❯ Allow once`): the column its text starts at, and
+/// the text.
+fn pointed(line: &str) -> Option<(usize, &str)> {
+    let rest = line.trim_start();
+    let first = rest.chars().next().filter(|c| POINTER.contains(c))?;
+    let after = &rest[first.len_utf8()..];
+    let text = after.trim_start();
+    if text.is_empty() || text.len() == after.len() {
+        return None;
+    }
+    let column = indent(line)? + 1 + (after.chars().count() - text.chars().count());
+    Some((column, text.trim_end()))
+}
+
+/// A menu without numbers, as Kiro CLI asks for approval:
+///
+/// ```text
+///  Run echo test command requires approval
+///  shell → echo approval-test-ok
+///  ❯ Allow once
+///    Deny once
+///    Create allow rule to approve future similar actions
+///  ──────────────────────────────────────────────────────────
+///  esc to close · ↑↓ to navigate · ↵ to select · Tab to edit
+/// ```
+///
+/// It counts with a dialog's footer on one of the last lines (how to close it, move or pick),
+/// one line highlighted above it, and the other choices lined up with its text. The choices
+/// are numbered from the top.
+fn menu<'a>(lines: &[&'a str], last: usize) -> Option<Prompt> {
+    // The footer changes with the highlight: on a choice that opens more of them, Kiro says
+    // "esc to close · Enter to see more options".
+    let hint = (last.saturating_sub(2)..=last).rev().find(|&i| {
+        let l = strip(lines[i]).to_lowercase();
+        l.starts_with("esc to ") || l.contains("to navigate") || l.contains("to select")
+    })?;
+    let (at, (column, text)) = (hint.saturating_sub(BELOW + 4)..hint)
+        .rev()
+        .find_map(|i| pointed(lines[i]).map(|p| (i, p)))?;
+    let choice =
+        |line: &'a str| (indent(line) == Some(column) && !frame(line)).then(|| line.trim());
+    let rule = |line: &str| frame(line) && !line.trim().is_empty();
+    let mut rows = vec![(true, text)];
+    // Down to the hint, a rule or a blank line between choices allowed.
+    for line in &lines[at + 1..hint] {
+        match choice(line) {
+            Some(text) => rows.push((false, text)),
+            None if frame(line) => {}
+            None => break,
+        }
+    }
+    // Up to what it asks, a rule between choices allowed.
+    let mut first = at;
+    while first > 0 {
+        let line = lines[first - 1];
+        match choice(line) {
+            Some(text) => rows.insert(0, (false, text)),
+            None if rule(line) => {}
+            None => break,
+        }
+        first -= 1;
+    }
+    if rows.len() < 2 {
+        return None;
+    }
+    // What it asks: the line that asks something, between the choices and the rule above them
+    // or as the dialog's title over that rule; else the first two lines there (a title, what
+    // it is about).
+    let rule_at = (first.saturating_sub(12)..first)
+        .rev()
+        .find(|&i| rule(lines[i]));
+    let text: Vec<&str> = lines[rule_at.map_or(first.saturating_sub(12), |r| r + 1)..first]
+        .iter()
+        .map(|l| strip(l))
+        .filter(|l| !l.is_empty())
+        .collect();
+    let title = rule_at.and_then(|r| {
+        lines[..r]
+            .iter()
+            .rev()
+            .take(2)
+            .map(|l| strip(l))
+            .find(|l| !l.is_empty() && !frame(l))
+    });
+    let asks = text
+        .iter()
+        .rev()
+        .copied()
+        .chain(title)
+        .find(|l| l.ends_with('?'));
+    let question = match asks {
+        Some(q) => Some(q.to_owned()),
+        None if text.is_empty() => None,
+        None => Some(text[..text.len().min(2)].join(" · ")),
+    }
+    .map(|q| util::truncate(&q, 200));
+    let choices = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (selected, label))| Choice {
+            key: (i + 1).to_string(),
+            label: util::truncate(&columns(label), 120),
+            selected: *selected,
+        })
+        .collect();
+    Some(Prompt {
+        question,
+        choices,
+        style: Style::List,
+    })
+}
+
+/// A menu line laid out in columns (`Trust "x"     exact match · session`) as one line.
+fn columns(label: &str) -> String {
+    label
+        .split("  ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// `Allow this action? Use 't' to trust … [y/n/t]:` at the end of one of the last lines.
