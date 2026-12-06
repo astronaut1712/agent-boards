@@ -228,8 +228,8 @@ name, `w` serves the web view and shows its QR code, `n` starts a new agent, `t`
 `v` (or `tab`) goes to the next layout (board, lanes, office, graph, timeline, table) and `V`
 (or `shift-tab`) to the one before, `1` to `6` pick one (the dashboard opens in the one it was
 left in), `enter` toggles the details pane, `s` cycles the sort, `f` cycles the agent filter,
-`a` switches the mascots (classic, bots, blobs or critters, remembered for next time), `r`
-refreshes now, `q` quits. The Jira view has keys of its own, listed in its footer (see
+`a` switches the mascots and `A` goes back (see [Board](#board)), `r` refreshes now, `q`
+quits. The Jira view has keys of its own, listed in its footer (see
 [Jira](#jira-suggesting-and-assigning-tickets)).
 
 The mouse works too: click an agent in any layout (a card, a tile in its lane, a desk, a row
@@ -270,6 +270,19 @@ red. New agents fade in, a status change flashes the border, and an agent whose 
 exits fades out in gray for a few seconds. The bottom line of each card shows context usage
 and a CPU sparkline. `v` switches to the next layout: lanes, office, graph, timeline, and a
 compact table.
+
+The mascots come in sets: `a` draws the agents with the next one and `A` with the one before,
+and the dashboard remembers the choice for next time.
+
+- **classic**: Claude Code's critter, Kiro's ghost, Gemini's sparkle, a terminal for Codex, a
+  rocket for Antigravity, a robot for the others
+- **critters**: a fox for Claude Code, a cat for Codex, a ghost for Kiro, a bunny for Gemini,
+  an owl for Antigravity, a bear for the others
+- **sea**: a crab, an octopus, a jellyfish, a starfish, a whale and a fish, in the same order
+- **space**: arcade invaders, with a flying saucer for Gemini and an astronaut for Antigravity
+- **garden**: a sunflower, a cactus, a mushroom, a tulip, a dandelion and a sprout in a pot
+- **bots**, **blobs**, **dinos**, **penguins**, **frogs** and **ghosts**: one design, in each
+  agent's color
 
 Under the cards, an overview fills the screen down to the details pane, which sits right
 above the footer:

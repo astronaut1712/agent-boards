@@ -62,7 +62,7 @@ fn sections(first: Context) -> Vec<Section> {
                 Key("t", "Jira tickets"),
                 Key("s", "sort"),
                 Key("f", "only one kind of agent"),
-                Key("a", "other mascots"),
+                Key("a A", "the next mascots, or back"),
                 Key("r", "read everything again now"),
                 Key("h ?", "these keys"),
                 Key("q esc", "quit"),

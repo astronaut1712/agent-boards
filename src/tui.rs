@@ -635,7 +635,8 @@ impl App {
                     let _ = wake.send(());
                     self.usage.invalidate();
                 }
-                KeyCode::Char('a') => self.next_mascots(),
+                KeyCode::Char('a') => self.step_mascots(1),
+                KeyCode::Char('A') => self.step_mascots(-1),
                 _ => {}
             }
         }
@@ -655,9 +656,9 @@ impl App {
         }
     }
 
-    /// `a`: draws the agents with the next set of mascots, and remembers it.
-    fn next_mascots(&mut self) {
-        let set = sprites::set().next();
+    /// `a` (`A`): draws the agents with the next (previous) set of mascots, and remembers it.
+    fn step_mascots(&mut self, delta: isize) {
+        let set = sprites::set().step(delta);
         sprites::use_set(set);
         let mut remembered = Remembered::load();
         remembered.mascots = set;

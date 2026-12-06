@@ -29,13 +29,44 @@ pub enum Set {
     /// An animal for each agent: a fox for Claude Code, a cat for Codex, a ghost for Kiro, a
     /// bunny for Gemini, an owl for Antigravity, a bear for the others.
     Critters,
+    /// A sea creature for each agent: a crab for Claude Code, an octopus for Codex, a jellyfish
+    /// for Kiro, a starfish for Gemini, a whale for Antigravity, a fish for the others.
+    Sea,
+    /// Arcade invaders for most, a flying saucer for Gemini and an astronaut for Antigravity.
+    Space,
+    /// A plant for each agent: a sunflower for Claude Code, a cactus for Codex, a mushroom for
+    /// Kiro, a tulip for Gemini, a dandelion for Antigravity, a sprout for the others.
+    Garden,
+    /// A little T. rex in each agent's color.
+    Dinos,
+    /// A penguin in each agent's color.
+    Penguins,
+    /// A frog in each agent's color.
+    Frogs,
+    /// An arcade ghost in each agent's color.
+    Ghosts,
 }
 
 impl Set {
-    const ALL: [Set; 4] = [Set::Classic, Set::Bots, Set::Blobs, Set::Critters];
+    /// In the order of the enum, which `use_set` stores.
+    const ALL: [Set; 11] = [
+        Set::Classic,
+        Set::Bots,
+        Set::Blobs,
+        Set::Critters,
+        Set::Sea,
+        Set::Space,
+        Set::Garden,
+        Set::Dinos,
+        Set::Penguins,
+        Set::Frogs,
+        Set::Ghosts,
+    ];
 
-    pub fn next(self) -> Set {
-        Set::ALL[(self as usize + 1) % Set::ALL.len()]
+    /// The set after this one (`delta` 1) or before it (-1).
+    pub fn step(self, delta: isize) -> Set {
+        let n = Set::ALL.len() as isize;
+        Set::ALL[(self as isize + delta).rem_euclid(n) as usize]
     }
 
     pub fn label(self) -> &'static str {
@@ -44,6 +75,13 @@ impl Set {
             Set::Bots => "bots",
             Set::Blobs => "blobs",
             Set::Critters => "critters",
+            Set::Sea => "sea",
+            Set::Space => "space",
+            Set::Garden => "garden",
+            Set::Dinos => "dinos",
+            Set::Penguins => "penguins",
+            Set::Frogs => "frogs",
+            Set::Ghosts => "ghosts",
         }
     }
 }
@@ -243,6 +281,33 @@ pub fn full(set: Set, kind: AgentKind) -> &'static Sprite {
             AgentKind::Antigravity => &OWL,
             _ => &BEAR,
         },
+        Set::Sea => match kind {
+            AgentKind::Claude => &CRAB,
+            AgentKind::Codex => &OCTOPUS,
+            AgentKind::Kiro => &JELLY,
+            AgentKind::Gemini => &STAR,
+            AgentKind::Antigravity => &WHALE,
+            _ => &FISH,
+        },
+        Set::Space => match kind {
+            AgentKind::Codex => &SQUID,
+            AgentKind::Kiro => &OCTO,
+            AgentKind::Gemini => &UFO,
+            AgentKind::Antigravity => &ASTRONAUT,
+            _ => &INVADER,
+        },
+        Set::Garden => match kind {
+            AgentKind::Claude => &SUNFLOWER,
+            AgentKind::Codex => &CACTUS,
+            AgentKind::Kiro => &MUSHROOM,
+            AgentKind::Gemini => &TULIP,
+            AgentKind::Antigravity => &DANDELION,
+            _ => &SPROUT,
+        },
+        Set::Dinos => &DINO,
+        Set::Penguins => &PENGUIN,
+        Set::Frogs => &FROG,
+        Set::Ghosts => &SPOOK,
     }
 }
 
@@ -267,6 +332,33 @@ pub fn mini(set: Set, kind: AgentKind) -> &'static Sprite {
             AgentKind::Antigravity => &MINI_OWL,
             _ => &MINI_BEAR,
         },
+        Set::Sea => match kind {
+            AgentKind::Claude => &MINI_CRAB,
+            AgentKind::Codex => &MINI_OCTOPUS,
+            AgentKind::Kiro => &MINI_JELLY,
+            AgentKind::Gemini => &MINI_STAR,
+            AgentKind::Antigravity => &MINI_WHALE,
+            _ => &MINI_FISH,
+        },
+        Set::Space => match kind {
+            AgentKind::Codex => &MINI_SQUID,
+            AgentKind::Kiro => &MINI_OCTO,
+            AgentKind::Gemini => &MINI_UFO,
+            AgentKind::Antigravity => &MINI_ASTRONAUT,
+            _ => &MINI_INVADER,
+        },
+        Set::Garden => match kind {
+            AgentKind::Claude => &MINI_SUNFLOWER,
+            AgentKind::Codex => &MINI_CACTUS,
+            AgentKind::Kiro => &MINI_MUSHROOM,
+            AgentKind::Gemini => &MINI_TULIP,
+            AgentKind::Antigravity => &MINI_DANDELION,
+            _ => &MINI_SPROUT,
+        },
+        Set::Dinos => &MINI_DINO,
+        Set::Penguins => &MINI_PENGUIN,
+        Set::Frogs => &MINI_FROG,
+        Set::Ghosts => &MINI_SPOOK,
     }
 }
 
@@ -677,5 +769,560 @@ static MINI_BEAR: Sprite = Sprite {
     ],
     palette: BEAR.palette,
     lid: BEAR.lid,
+    rest: 0,
+};
+
+/// Sea, for Claude Code: a crab, snapping its claws as it scuttles.
+static CRAB: Sprite = Sprite {
+    frames: &[
+        &[
+            "A.A..A.A", "AAA..AAA", ".A....A.", ".AeAAeA.", "AAAAAAAA", "ALAAAALA", "A.A..A.A",
+        ],
+        &[
+            ".AA..AA.", "AAA..AAA", ".A....A.", ".AeAAeA.", "AAAAAAAA", "ALAAAALA", ".A.AA.A.",
+        ],
+    ],
+    palette: &[('e', INK)],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_CRAB: Sprite = Sprite {
+    frames: &[
+        &["A....A", "AA..AA", "AeAAeA", "ALAALA", "A.AA.A"],
+        &[".A..A.", "AA..AA", "AeAAeA", "ALAALA", ".A..A."],
+    ],
+    palette: CRAB.palette,
+    lid: CRAB.lid,
+    rest: 0,
+};
+
+/// Sea, for Codex: an octopus, its arms curling.
+static OCTOPUS: Sprite = Sprite {
+    frames: &[
+        &[
+            "..AAAA..", ".ALAAAA.", "AAAAAAAA", "AAeAAeAA", ".AAAAAA.", "A.A..A.A", ".A.AA.A.",
+        ],
+        &[
+            "..AAAA..", ".ALAAAA.", "AAAAAAAA", "AAeAAeAA", ".AAAAAA.", ".A.AA.A.", "A.A..A.A",
+        ],
+    ],
+    palette: &[('e', INK)],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_OCTOPUS: Sprite = Sprite {
+    frames: &[
+        &[".AAAA.", "ALAAAA", "AeAAeA", ".AAAA.", "A.AA.A"],
+        &[".AAAA.", "ALAAAA", "AeAAeA", ".AAAA.", ".A..A."],
+    ],
+    palette: OCTOPUS.palette,
+    lid: OCTOPUS.lid,
+    rest: 0,
+};
+
+/// Sea, for Kiro: a jellyfish, its tentacles drifting.
+static JELLY: Sprite = Sprite {
+    frames: &[
+        &[
+            "..AAAA..", ".ALLAAA.", "AAeAAeAA", "DDDDDDDD", ".L..L..L", "L..L..L.", ".L..L..L",
+        ],
+        &[
+            "..AAAA..", ".ALLAAA.", "AAeAAeAA", "DDDDDDDD", "L..L..L.", ".L..L..L", "L..L..L.",
+        ],
+    ],
+    palette: &[('e', INK)],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_JELLY: Sprite = Sprite {
+    frames: &[
+        &[".AAAA.", "ALAAAA", "AeAAeA", "DDDDDD", ".L.L.L"],
+        &[".AAAA.", "ALAAAA", "AeAAeA", "DDDDDD", "L.L.L."],
+    ],
+    palette: JELLY.palette,
+    lid: JELLY.lid,
+    rest: 0,
+};
+
+/// Sea, for Gemini: a starfish, waving its arms.
+static STAR: Sprite = Sprite {
+    frames: &[
+        &[
+            "...AA...", "...AA...", "AAAAAAAA", ".AeLLeA.", "..AAAA..", ".AA..AA.", "AA....AA",
+        ],
+        &[
+            "...AA...", "...AA...", ".AAAAAA.", "AAeLLeAA", "..AAAA..", ".AA..AA.", ".A....A.",
+        ],
+    ],
+    palette: &[('e', INK)],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_STAR: Sprite = Sprite {
+    frames: &[
+        &["..AA..", "AAAAAA", ".eAAe.", ".AAAA.", "AA..AA"],
+        &["..AA..", ".AAAA.", "AeAAeA", ".AAAA.", ".A..A."],
+    ],
+    palette: STAR.palette,
+    lid: STAR.lid,
+    rest: 0,
+};
+
+/// Sea, for Antigravity: a whale blowing a spout.
+static WHALE: Sprite = Sprite {
+    frames: &[
+        &[
+            "..w.w...", "...w...A", ".AAAA.AA", "AAAAAAA.", "AeAAAA..", "ALLLLA..", ".LLLL...",
+        ],
+        &[
+            "........", "...w...A", ".AAAA.AA", "AAAAAAA.", "AeAAAA..", "ALLLLA..", ".LLLL...",
+        ],
+    ],
+    palette: &[('e', INK), ('w', Rgb(186, 230, 253))],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_WHALE: Sprite = Sprite {
+    frames: &[
+        &[".w.w..", "..w..A", "AAAAAA", "AeAAA.", ".LLL.."],
+        &["......", "..w..A", "AAAAAA", "AeAAA.", ".LLL.."],
+    ],
+    palette: WHALE.palette,
+    lid: WHALE.lid,
+    rest: 0,
+};
+
+/// Sea, for every other agent: a fish, flicking its tail.
+static FISH: Sprite = Sprite {
+    frames: &[
+        &[
+            "...AA...", "..AAAA.A", ".AAAAAAA", "AeAAAAA.", "ALLLLAAA", ".LLLL..A", "...A....",
+        ],
+        &[
+            "...AA...", "..AAAAA.", ".AAAAAA.", "AeAAAAAA", "ALLLLAA.", ".LLLLA.A", "...A....",
+        ],
+    ],
+    palette: &[('e', INK)],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_FISH: Sprite = Sprite {
+    frames: &[
+        &["..A...", ".AAA.A", "AeAAAA", "ALLLAA", ".LL..A"],
+        &["..A...", ".AAAA.", "AeAAAA", "ALLLA.", ".LL.A."],
+    ],
+    palette: FISH.palette,
+    lid: FISH.lid,
+    rest: 0,
+};
+
+/// Space, for Claude Code and the agents without one of their own: an
+/// invader, marching.
+static INVADER: Sprite = Sprite {
+    frames: &[
+        &[
+            ".A....A.", "..A..A..", ".AAAAAA.", "AAeAAeAA", "AAAAAAAA", "A.AAAA.A", "A.A..A.A",
+        ],
+        &[
+            ".A....A.", "A.A..A.A", "A.AAAA.A", "AAeAAeAA", "AAAAAAAA", ".AAAAAA.", ".A....A.",
+        ],
+    ],
+    palette: &[('e', INK)],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_INVADER: Sprite = Sprite {
+    frames: &[
+        &["A....A", ".AAAA.", "AeAAeA", "AAAAAA", "A.AA.A"],
+        &["A....A", "AAAAAA", "AeAAeA", ".AAAA.", ".A..A."],
+    ],
+    palette: INVADER.palette,
+    lid: INVADER.lid,
+    rest: 0,
+};
+
+/// Space, for Codex: a squid invader, marching.
+static SQUID: Sprite = Sprite {
+    frames: &[
+        &[
+            "...AA...", "..AAAA..", ".AAAAAA.", "AAeAAeAA", "AAAAAAAA", ".A.AA.A.", "A.A..A.A",
+        ],
+        &[
+            "...AA...", "..AAAA..", ".AAAAAA.", "AAeAAeAA", "AAAAAAAA", "..A..A..", ".A.AA.A.",
+        ],
+    ],
+    palette: &[('e', INK)],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_SQUID: Sprite = Sprite {
+    frames: &[
+        &["..AA..", ".AAAA.", "AeAAeA", "AAAAAA", "A.AA.A"],
+        &["..AA..", ".AAAA.", "AeAAeA", "AAAAAA", ".A..A."],
+    ],
+    palette: SQUID.palette,
+    lid: SQUID.lid,
+    rest: 0,
+};
+
+/// Space, for Kiro: an octopus invader, marching.
+static OCTO: Sprite = Sprite {
+    frames: &[
+        &[
+            "..AAAA..", ".AAAAAA.", "AAAAAAAA", "AeeAAeeA", "AAAAAAAA", ".AA..AA.", "AA.AA.AA",
+        ],
+        &[
+            "..AAAA..", ".AAAAAA.", "AAAAAAAA", "AeeAAeeA", "AAAAAAAA", "..AAAA..", ".AA..AA.",
+        ],
+    ],
+    palette: &[('e', INK)],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_OCTO: Sprite = Sprite {
+    frames: &[
+        &[".AAAA.", "AAAAAA", "eeAAee", "AAAAAA", "A.AA.A"],
+        &[".AAAA.", "AAAAAA", "eeAAee", "AAAAAA", ".AAAA."],
+    ],
+    palette: OCTO.palette,
+    lid: OCTO.lid,
+    rest: 0,
+};
+
+/// Space, for Gemini: a flying saucer with its pilot under the dome, its lights
+/// chasing round.
+static UFO: Sprite = Sprite {
+    frames: &[
+        &[
+            "...gg...", "..gAAg..", "..AeeA..", ".AAAAAA.", "AyAyAyAA", ".DDDDDD.", "..b..b..",
+        ],
+        &[
+            "...gg...", "..gAAg..", "..AeeA..", ".AAAAAA.", "AAyAyAyA", ".DDDDDD.", "........",
+        ],
+    ],
+    palette: &[
+        ('e', INK),
+        ('g', Rgb(207, 250, 254)),
+        ('y', Rgb(250, 204, 21)),
+        ('b', Rgb(186, 230, 253)),
+    ],
+    lid: 'A',
+    rest: 0,
+};
+
+static MINI_UFO: Sprite = Sprite {
+    frames: &[
+        &["..gg..", ".gAAg.", ".AeeA.", "AyAyAA", ".DDDD."],
+        &["..gg..", ".gAAg.", ".AeeA.", "AAyAyA", ".DDDD."],
+    ],
+    palette: UFO.palette,
+    lid: UFO.lid,
+    rest: 0,
+};
+
+/// Space, for Antigravity: an astronaut, kicking its legs.
+static ASTRONAUT: Sprite = Sprite {
+    frames: &[
+        &[
+            "..wwww..", ".wAAAAw.", "wALeeLAw", "wAAAAAAw", ".wwwwww.", "w.wwww.w", "..w..w..",
+        ],
+        &[
+            "..wwww..", ".wAAAAw.", "wALeeLAw", "wAAAAAAw", ".wwwwww.", ".wwwwww.", ".w....w.",
+        ],
+    ],
+    palette: &[('e', INK), ('w', Rgb(241, 245, 249))],
+    lid: 'A',
+    rest: 0,
+};
+
+static MINI_ASTRONAUT: Sprite = Sprite {
+    frames: &[
+        &[".wwww.", "wAeeAw", "wAAAAw", ".wwww.", "w.ww.w"],
+        &[".wwww.", "wAeeAw", "wAAAAw", ".wwww.", ".w..w."],
+    ],
+    palette: ASTRONAUT.palette,
+    lid: ASTRONAUT.lid,
+    rest: 0,
+};
+
+/// Garden, for Claude Code: a sunflower, its leaves swaying.
+static SUNFLOWER: Sprite = Sprite {
+    frames: &[
+        &[
+            ".A.AA.A.", "AAyyyyAA", "AAeyyeAA", "AAyyyyAA", ".A.AA.A.", "gg.g....", "...g.gg.",
+        ],
+        &[
+            ".A.AA.A.", "AAyyyyAA", "AAeyyeAA", "AAyyyyAA", ".A.AA.A.", "...g.gg.", "gg.g....",
+        ],
+    ],
+    palette: &[('e', INK), ('y', Rgb(161, 98, 7)), ('g', Rgb(74, 222, 128))],
+    lid: 'y',
+    rest: 0,
+};
+
+static MINI_SUNFLOWER: Sprite = Sprite {
+    frames: &[
+        &[".AAAA.", "AyyyyA", "AeyyeA", ".AAAA.", "gg.g.."],
+        &[".AAAA.", "AyyyyA", "AeyyeA", ".AAAA.", "..g.gg"],
+    ],
+    palette: SUNFLOWER.palette,
+    lid: SUNFLOWER.lid,
+    rest: 0,
+};
+
+/// Garden, for Codex: a potted cactus, waving an arm.
+static CACTUS: Sprite = Sprite {
+    frames: &[
+        &[
+            "...AA...", "..ALAA..", "A.AAAA.A", "A.AAAA.A", "AAeAAeAA", "..AAAA..", ".pppppp.",
+        ],
+        &[
+            "...AA...", "..ALAA.A", "A.AAAA.A", "..AAAA.A", "AAeAAeAA", "..AAAA..", ".pppppp.",
+        ],
+    ],
+    palette: &[('e', INK), ('p', Rgb(194, 65, 12))],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_CACTUS: Sprite = Sprite {
+    frames: &[
+        &["..AA..", "A.AA.A", "AeAAeA", "..AA..", ".pppp."],
+        &["..AA.A", "..AA.A", "AeAAeA", "..AA..", ".pppp."],
+    ],
+    palette: CACTUS.palette,
+    lid: CACTUS.lid,
+    rest: 0,
+};
+
+/// Garden, for Kiro: a spotted mushroom.
+static MUSHROOM: Sprite = Sprite {
+    frames: &[
+        &[
+            "..AAAA..", ".AwAAwA.", "AAAAAwAA", "AAAAAAAA", "..wwww..", "..weew..", "..wwww..",
+        ],
+        &[
+            "..AAAA..", ".AAwAAA.", "AwAAAAwA", "AAAAAAAA", "..wwww..", "..weew..", "..wwww..",
+        ],
+    ],
+    palette: &[
+        ('e', INK),
+        ('w', Rgb(254, 243, 199)),
+        ('z', Rgb(161, 140, 100)),
+    ],
+    lid: 'z',
+    rest: 0,
+};
+
+static MINI_MUSHROOM: Sprite = Sprite {
+    frames: &[
+        &[".AAAA.", "AwAAwA", "AAAAAA", ".weew.", ".wwww."],
+        &[".AAAA.", "AAwAAA", "AAAAwA", ".weew.", ".wwww."],
+    ],
+    palette: MUSHROOM.palette,
+    lid: MUSHROOM.lid,
+    rest: 0,
+};
+
+/// Garden, for Gemini: a tulip, its leaves swaying.
+static TULIP: Sprite = Sprite {
+    frames: &[
+        &[
+            "A.A..A.A", "AAAAAAAA", "AAeAAeAA", ".AAAAAA.", "..AAAA..", "g..g..g.", ".ggggg..",
+        ],
+        &[
+            "A.A..A.A", "AAAAAAAA", "AAeAAeAA", ".AAAAAA.", "..AAAA..", ".g.g.g..", ".ggggg..",
+        ],
+    ],
+    palette: &[('e', INK), ('g', Rgb(74, 222, 128))],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_TULIP: Sprite = Sprite {
+    frames: &[
+        &["A.AA.A", "AAAAAA", "AeAAeA", ".AAAA.", "g.gg.g"],
+        &["A.AA.A", "AAAAAA", "AeAAeA", ".AAAA.", ".g..g."],
+    ],
+    palette: TULIP.palette,
+    lid: TULIP.lid,
+    rest: 0,
+};
+
+/// Garden, for Antigravity: a dandelion clock, its seeds floating off.
+static DANDELION: Sprite = Sprite {
+    frames: &[
+        &[
+            "L.w..w.L", ".wwwwww.", "wwewwewL", ".wwwwww.", "L.wggw.L", "...g....", "..ggg...",
+        ],
+        &[
+            ".w.LL.w.", "w.wwww.w", "wwewwewL", ".wwwwww.", ".L.gg.L.", "...g....", "..ggg...",
+        ],
+    ],
+    palette: &[
+        ('e', INK),
+        ('w', Rgb(241, 245, 249)),
+        ('g', Rgb(74, 222, 128)),
+    ],
+    lid: 'w',
+    rest: 0,
+};
+
+static MINI_DANDELION: Sprite = Sprite {
+    frames: &[
+        &["L.ww.L", ".wwww.", "wewwew", ".wggw.", "..gg.."],
+        &[".LwwL.", "w.ww.w", "wewwew", ".wggw.", "..gg.."],
+    ],
+    palette: DANDELION.palette,
+    lid: DANDELION.lid,
+    rest: 0,
+};
+
+/// Garden, for every other agent: a sprout in a pot, its leaves flapping.
+static SPROUT: Sprite = Sprite {
+    frames: &[
+        &[
+            "AA....AA", "AAA..AAA", ".AAggAA.", "...gg...", "pppppppp", ".peppep.", "..pppp..",
+        ],
+        &[
+            ".AA..AA.", "AAA..AAA", "..AggA..", "...gg...", "pppppppp", ".peppep.", "..pppp..",
+        ],
+    ],
+    palette: &[
+        ('e', INK),
+        ('g', Rgb(22, 163, 74)),
+        ('p', Rgb(194, 65, 12)),
+        ('q', Rgb(124, 45, 18)),
+    ],
+    lid: 'q',
+    rest: 0,
+};
+
+static MINI_SPROUT: Sprite = Sprite {
+    frames: &[
+        &["AA..AA", ".AggA.", "..gg..", "pppppp", ".pepe."],
+        &[".A..A.", "AAggAA", "..gg..", "pppppp", ".pepe."],
+    ],
+    palette: SPROUT.palette,
+    lid: SPROUT.lid,
+    rest: 0,
+};
+
+/// Dinos: a little T. rex, stomping.
+static DINO: Sprite = Sprite {
+    frames: &[
+        &[
+            "....AAAA", "....AeAA", "....AAAA", "D..AAww.", "DAAAAA..", ".AAAA...", ".A..A...",
+        ],
+        &[
+            "....AAAA", "....AeAA", "....AAAA", "D..AAww.", "DAAAAA..", ".AAAA...", "..AA....",
+        ],
+    ],
+    palette: &[('e', INK), ('w', Rgb(255, 255, 255))],
+    lid: 'D',
+    rest: 0,
+};
+
+static MINI_DINO: Sprite = Sprite {
+    frames: &[
+        &["...AAA", "...eAA", "D.AAA.", "DAAAA.", ".A.A.."],
+        &["...AAA", "...eAA", "D.AAA.", "DAAAA.", "..AA.."],
+    ],
+    palette: DINO.palette,
+    lid: DINO.lid,
+    rest: 0,
+};
+
+/// Penguins: a penguin, waddling with its flippers out.
+static PENGUIN: Sprite = Sprite {
+    frames: &[
+        &[
+            "..AAAA..", ".AAwwAA.", ".AewweA.", "AAwoowAA", "AAwwwwAA", ".AwwwwA.", "..o..o..",
+        ],
+        &[
+            "..AAAA..", ".AAwwAA.", ".AewweA.", "AAwoowAA", "A.wwww.A", ".AwwwwA.", ".o....o.",
+        ],
+    ],
+    palette: &[
+        ('e', INK),
+        ('w', Rgb(255, 255, 255)),
+        ('o', Rgb(251, 146, 60)),
+        ('z', Rgb(148, 163, 184)),
+    ],
+    lid: 'z',
+    rest: 0,
+};
+
+static MINI_PENGUIN: Sprite = Sprite {
+    frames: &[
+        &[".AAAA.", "AewweA", "AwoowA", "AwwwwA", ".o..o."],
+        &[".AAAA.", "AewweA", "AwoowA", ".wwww.", "o....o"],
+    ],
+    palette: PENGUIN.palette,
+    lid: PENGUIN.lid,
+    rest: 0,
+};
+
+/// Frogs: a frog with rosy cheeks, hopping.
+static FROG: Sprite = Sprite {
+    frames: &[
+        &[
+            ".ww..ww.", ".we..ew.", "AAAAAAAA", "AcDAADcA", "AADDDDAA", ".ALLLLA.", "AA....AA",
+        ],
+        &[
+            ".ww..ww.", ".we..ew.", "AAAAAAAA", "AcDAADcA", "AADDDDAA", ".ALLLLA.", ".A.AA.A.",
+        ],
+    ],
+    palette: &[
+        ('e', INK),
+        ('w', Rgb(255, 255, 255)),
+        ('c', Rgb(251, 113, 133)),
+        ('z', Rgb(148, 163, 184)),
+    ],
+    lid: 'z',
+    rest: 0,
+};
+
+static MINI_FROG: Sprite = Sprite {
+    frames: &[
+        &["we..ew", "AAAAAA", "cDAADc", "AADDAA", "A.LL.A"],
+        &["we..ew", "AAAAAA", "cDAADc", "AADDAA", ".A..A."],
+    ],
+    palette: FROG.palette,
+    lid: FROG.lid,
+    rest: 0,
+};
+
+/// Ghosts: an arcade ghost, looking from side to side.
+static SPOOK: Sprite = Sprite {
+    frames: &[
+        &[
+            "..AAAA..", ".AAAAAA.", "AwwAAwwA", "AweAAweA", "AAAAAAAA", "AAAAAAAA", "A.AA.AA.",
+        ],
+        &[
+            "..AAAA..", ".AAAAAA.", "AwwAAwwA", "AewAAewA", "AAAAAAAA", "AAAAAAAA", ".AA.AA.A",
+        ],
+    ],
+    palette: &[('e', Rgb(37, 99, 235)), ('w', Rgb(255, 255, 255))],
+    lid: 'w',
+    rest: 0,
+};
+
+static MINI_SPOOK: Sprite = Sprite {
+    frames: &[
+        &[".AAAA.", "AwwAww", "AweAwe", "AAAAAA", "A.AA.A"],
+        &[".AAAA.", "wwAwwA", "ewAewA", "AAAAAA", ".A..A."],
+    ],
+    palette: SPOOK.palette,
+    lid: SPOOK.lid,
     rest: 0,
 };
