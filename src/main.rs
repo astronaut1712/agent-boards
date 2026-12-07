@@ -34,6 +34,7 @@ mod theme;
 mod tickets;
 mod timeline;
 mod tui;
+mod update;
 mod usage;
 mod util;
 mod view;
@@ -381,10 +382,17 @@ fn stream(opts: Options, interval: Duration) -> Result<()> {
     let mut collector = Collector::new(opts);
     collector.prime();
     std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_millis(250)));
+    // A newer version, for the notch app to tell about.
+    let (tx, updates) = std::sync::mpsc::channel();
+    update::watch(tx);
+    let mut newer = None;
     let mut out = std::io::stdout().lock();
     loop {
         let snapshot = collector.collect();
-        if let Err(e) = output::write_stream(&mut out, &snapshot) {
+        while let Ok(u) = updates.try_recv() {
+            newer = Some(u);
+        }
+        if let Err(e) = output::write_stream(&mut out, &snapshot, newer.as_ref()) {
             // The reader went away: that's how a stream ends.
             if e.kind() == std::io::ErrorKind::BrokenPipe {
                 return Ok(());

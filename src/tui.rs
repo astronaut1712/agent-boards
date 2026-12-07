@@ -42,7 +42,7 @@ use crate::tickets;
 use crate::usage::Usage;
 use crate::util;
 use crate::view::{self, Sort};
-use crate::{guardview, lanes, master, masterview, office, timeline, webview};
+use crate::{guardview, lanes, master, masterview, office, timeline, update, webview};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPARK: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -134,6 +134,9 @@ pub fn run(opts: Options, interval: StdDuration, sort: Sort) -> Result<()> {
     if let Some(mode) = remembered.layout.as_deref().and_then(Mode::layout) {
         app.mode = mode;
     }
+    let (update_tx, update_rx) = mpsc::channel();
+    update::watch(update_tx);
+    app.updates = Some(update_rx);
     let result = app.run(&mut terminal, &snap_rx, &wake_tx);
     let _ = ratatui::crossterm::execute!(
         std::io::stdout(),
@@ -365,6 +368,9 @@ struct App {
     web: Option<webview::Web>,
     /// The keys, while `h` shows them.
     help: Option<Help>,
+    /// A newer agent-boards, once the check in the background found one.
+    update: Option<update::Update>,
+    updates: Option<Receiver<update::Update>>,
 }
 
 impl App {
@@ -409,6 +415,8 @@ impl App {
             toast: None,
             web: None,
             help: None,
+            update: None,
+            updates: None,
         }
     }
 
@@ -431,6 +439,7 @@ impl App {
             self.dispatch_tick();
             self.master_tick();
             self.web_tick();
+            self.update_tick();
             terminal.draw(|f| self.draw(f))?;
 
             if !event::poll(FRAME)? {
@@ -769,6 +778,24 @@ impl App {
         // The latest says enough; the footer shows one line at a time.
         if let Some((text, error)) = said.into_iter().last() {
             self.notify(text, error);
+        }
+    }
+
+    /// Says once when a newer version is out; the header keeps showing it.
+    fn update_tick(&mut self) {
+        let Some(rx) = &self.updates else { return };
+        let got: Vec<update::Update> = rx.try_iter().collect();
+        for u in got {
+            if update::first_time(&u.version) {
+                let msg = format!(
+                    "agent-boards {} is out (this is {}): {}",
+                    u.version,
+                    env!("CARGO_PKG_VERSION"),
+                    u.how
+                );
+                self.notify(msg, false);
+            }
+            self.update = Some(u);
         }
     }
 
@@ -1630,11 +1657,16 @@ impl App {
             .as_ref()
             .map(|w| format!("{} · ", w.label()))
             .unwrap_or_default();
+        let newer = self
+            .update
+            .as_ref()
+            .map(|u| format!("↑ {} out · ", u.version))
+            .unwrap_or_default();
         board::draw_header(
             f.buffer_mut(),
             header,
             self.snapshot.as_ref().map(|s| s.agents.as_slice()),
-            &format!("{web}{autopilot}{mode} · {clock}"),
+            &format!("{newer}{web}{autopilot}{mode} · {clock}"),
             t,
         );
         match self.mode {

@@ -59,6 +59,16 @@ struct Finding: Decodable, Equatable, Identifiable {
 struct StreamLine: Decodable {
     let at: Int
     let agents: [Agent]
+    /// A newer agent-boards, when one is out.
+    let update: Update?
+}
+
+/// A newer release of agent-boards, and how to get it.
+struct Update: Decodable, Equatable {
+    let version: String
+    /// Its release page.
+    let url: String
+    let how: String
 }
 
 /// What `agent-boards new --list` offers: agents with their command, and recent folders.
@@ -99,6 +109,8 @@ struct Peek: Equatable, Identifiable {
     var note = false
     /// The editor whose extension runs the agent: it is answered and typed into there.
     var editor: String? = nil
+    /// A page a click opens, in place of the agent.
+    var url: String? = nil
 
     /// Input wanted, a finished turn, a failed one or a guard alert, from an agent we can reach.
     var hasActions: Bool {
@@ -153,6 +165,7 @@ enum Palette {
         case "failed": return Color(rgb: 0xF87171)
         case "guard": return Color(rgb: 0xF87171)
         case "working": return Color(rgb: 0x4ADE80)
+        case "update": return Color(rgb: 0x60A5FA)
         case "idle": return Color(rgb: 0x64748B)
         default: return Color(rgb: 0x94A3B8)
         }
@@ -216,6 +229,8 @@ func elapsed(since: Int?, now: Date = Date()) -> String? {
 
 final class Store: ObservableObject {
     @Published private(set) var agents: [Agent] = []
+    /// A newer agent-boards, once the stream says one is out.
+    @Published private(set) var update: Update?
     @Published private(set) var problem: String?
     @Published private(set) var peek: Peek?
 
@@ -311,6 +326,10 @@ final class Store: ObservableObject {
             buffer.removeSubrange(buffer.startIndex...nl)
             if let snapshot = try? JSONDecoder().decode(StreamLine.self, from: line) {
                 apply(snapshot.agents)
+                if snapshot.update != update {
+                    update = snapshot.update
+                    if let u = update { announce(u) }
+                }
             }
         }
     }
@@ -350,15 +369,31 @@ final class Store: ObservableObject {
         agents = new
     }
 
-    func show(_ p: Peek) {
+    /// Says whether it showed.
+    @discardableResult
+    func show(_ p: Peek) -> Bool {
         // A reply being typed stays, and a request for input stays up over other news.
-        if replying { return }
-        if let current = peek, current.status == "input", !current.note, p.status != "input" { return }
+        if replying { return false }
+        if let current = peek, current.status == "input", !current.note, p.status != "input" { return false }
         peek = p
         held = false
         answers = .none
         if p.hasActions && p.status == "input" && p.editor == nil { readPrompt(for: p) }
-        schedule(after: p.hasActions ? (p.status == "input" ? 12 : 8) : 5)
+        schedule(after: p.hasActions ? (p.status == "input" ? 12 : 8) : p.url != nil ? 10 : 5)
+        return true
+    }
+
+    /// Tells once about each newer version: a click on the line opens its release page.
+    private func announce(_ u: Update) {
+        let key = "toldUpdate"
+        guard UserDefaults.standard.string(forKey: key) != u.version else { return }
+        let p = Peek(pid: 0, status: "update", title: "agent-boards \(u.version) is out", detail: u.how, url: u.url)
+        if show(p) { UserDefaults.standard.set(u.version, forKey: key) }
+    }
+
+    /// Opens a newer version's release page.
+    func openRelease() {
+        if let u = update, let url = URL(string: u.url) { NSWorkspace.shared.open(url) }
     }
 
     /// Takes the peek down after a while, unless the pointer is on it or a reply is typed.
@@ -921,6 +956,7 @@ struct PeekLine: View {
         case "failed": symbol = "xmark.octagon.fill"
         case "guard": symbol = "exclamationmark.triangle.fill"
         case "working": symbol = "play.circle.fill"
+        case "update": symbol = "arrow.down.circle.fill"
         default: symbol = "checkmark.circle.fill"
         }
         return HStack(spacing: 8) {
@@ -954,7 +990,9 @@ struct PeekView: View {
         VStack(alignment: .leading, spacing: 0) {
             PeekLine(peek: peek)
                 .onTapGesture {
-                    if peek.pid != 0 {
+                    if let link = peek.url, let url = URL(string: link) {
+                        NSWorkspace.shared.open(url)
+                    } else if peek.pid != 0 {
                         store.focus(pid: peek.pid)
                     }
                     store.dismissPeek()
@@ -1192,6 +1230,19 @@ struct Expanded: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(Palette.status("working"))
                         .help("Start an agent in a new terminal tab")
+                        if let u = store.update {
+                            // A newer version: its release page, and how to get it.
+                            Button {
+                                store.openRelease()
+                                state.expanded = false
+                            } label: {
+                                Text("↑ \(u.version)")
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Palette.status("update"))
+                            .help("agent-boards \(u.version) is out: \(u.how)")
+                        }
                     }
                 }
                 .font(.system(size: 12, weight: .semibold))

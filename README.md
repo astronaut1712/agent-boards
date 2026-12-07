@@ -52,6 +52,12 @@ to install by its full name, as above, and no more (see
 [Tap trust](https://docs.brew.sh/Tap-Trust)): `agent-notch` alone, before agent-boards, is
 refused. npm installs no notch app, and runs no install scripts.
 
+When a new version is out, the dashboard says so once, with how to update for the way it was
+installed, and keeps `↑ 0.9.0 out` in its header; the notch app says so too, and `↑ 0.9.0`
+next to its title opens the release notes. To know, they ask GitHub for the latest release
+once a day, with `curl`, and send nothing else. `AGENT_BOARDS_NO_UPDATE_CHECK=1` turns that
+off.
+
 Or from a [release](https://github.com/astronaut1712/agent-boards/releases), for macOS (Apple
 silicon or Intel) or Linux (x86_64 or arm64, static):
 
@@ -1132,7 +1138,8 @@ Watching is read-only: agent-boards reads the process list and the agents' sessi
 and changes neither. The only files it writes are its record of the Jira tickets it handed
 out (`~/.config/agent-boards/assignments.json`), the names you give agents
 (`~/.config/agent-boards/names.json`), the chat with the master
-(`~/.config/agent-boards/master-chat.json`), the guard's settings when you run
+(`~/.config/agent-boards/master-chat.json`), what the last check for a new version found
+(`~/.config/agent-boards/update.json`), the guard's settings when you run
 `agent-boards guard init`, and the socket of an `agent-boards run` while its agent runs. It
 types into an agent's terminal only when you
 ask it to (a prompt, an answer to a prompt, a ticket you hand over, a prompt from the master
@@ -1143,7 +1150,9 @@ Commands, prompts and replies shown on screen have credential-looking values mas
 and so do the commands in what the guard reports. `list --json` prints prompts and replies
 unmasked. Nothing about your agents leaves the
 machine unless you ask the master, which sends its provider a short, masked summary of each
-and the chat so far (see [Asking the master](#asking-the-master)).
+and the chat so far (see [Asking the master](#asking-the-master)). The one request it makes
+on its own is the daily check for a new version (see [Install](#install)), which carries
+nothing about your agents.
 
 Jira is only read, never changed. agent-boards keeps no Jira token of its own: the MCP login
 stays with mcp-remote, and the REST API token comes from the environment or the Keychain and
