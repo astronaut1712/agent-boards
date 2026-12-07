@@ -8,12 +8,14 @@ use std::thread;
 use std::time::Instant;
 
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::board::{self, put};
 use crate::launch;
@@ -26,6 +28,8 @@ pub enum Outcome {
     Stay,
     Hide,
     Send(Vec<Step>),
+    /// Text to put on the clipboard.
+    Copy(String),
 }
 
 enum Stage {
@@ -63,6 +67,10 @@ pub struct Popup {
     /// Lines scrolled back from the end of the chat.
     back: usize,
     pub shown: bool,
+    /// Where the chat was drawn last, and text selected in it with the mouse.
+    drawn: Option<Drawn>,
+    select: Option<(Pos, Pos)>,
+    press: Option<Pos>,
 }
 
 /// Prompt lines shown per proposal; the rest is cut.
@@ -85,6 +93,9 @@ impl Popup {
             note: None,
             back: 0,
             shown: true,
+            drawn: None,
+            select: None,
+            press: None,
         }
     }
 
@@ -98,6 +109,7 @@ impl Popup {
     }
 
     fn reload(&mut self) {
+        self.select = None;
         if let Some(chat) = Chat::read() {
             self.chat = chat;
         }
@@ -133,6 +145,7 @@ impl Popup {
             return None;
         };
         self.back = 0;
+        self.select = None;
         match got {
             Ok(plan) => {
                 self.answered(&request, chat, plan);
@@ -177,6 +190,7 @@ impl Popup {
 
     /// What became of the prompts that went, in the order they were handed over.
     pub fn delivered(&mut self, results: Vec<(bool, String)>) {
+        self.select = None;
         let Some(c) = self.choice.take() else { return };
         let done: Vec<(usize, Delivered)> = c
             .sending
@@ -198,7 +212,10 @@ impl Popup {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let thinking = matches!(self.stage, Stage::Thinking { .. });
         match key.code {
+            // Esc lets go of a selection first.
+            KeyCode::Esc if self.select.take().is_some() => {}
             KeyCode::Esc => return Outcome::Hide,
+            KeyCode::Char('y') if ctrl => return Outcome::Copy(self.copy_text()),
             KeyCode::Char('c') if ctrl => {
                 let Stage::Thinking { request, .. } =
                     std::mem::replace(&mut self.stage, Stage::Ready)
@@ -212,6 +229,7 @@ impl Popup {
             }
             KeyCode::Char('n') if ctrl && !thinking => match Chat::start() {
                 Ok(chat) => {
+                    self.select = None;
                     self.chat = chat;
                     self.choice = None;
                     self.note = None;
@@ -282,6 +300,112 @@ impl Popup {
         Outcome::Stay
     }
 
+    /// The wheel scrolls; a drag selects text, which is copied when the button comes up.
+    pub fn mouse(&mut self, m: MouseEvent) -> Option<String> {
+        match m.kind {
+            MouseEventKind::ScrollUp => self.scroll(3),
+            MouseEventKind::ScrollDown => self.scroll(-3),
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.select = None;
+                self.press = self.at(m.column, m.row, false);
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let start = self.press?;
+                // Past the top or the bottom of the chat: it scrolls along.
+                if let Some(d) = &self.drawn {
+                    if m.row < d.top {
+                        self.scroll(1);
+                    } else if usize::from(m.row - d.top) >= d.rows {
+                        self.scroll(-1);
+                    }
+                }
+                if let Some(end) = self.at(m.column, m.row, true) {
+                    self.select = Some((start, end));
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.press = None;
+                match self.select {
+                    Some((a, b)) if a != b => {
+                        let text = self.selected_text();
+                        if !text.is_empty() {
+                            return Some(text);
+                        }
+                    }
+                    _ => self.select = None,
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// The place in the chat at a cell of the screen; `clamp` takes one outside the chat to
+    /// its nearest edge, else there is none.
+    fn at(&self, column: u16, row: u16, clamp: bool) -> Option<Pos> {
+        let d = self.drawn.as_ref()?;
+        let rows = d.rows as u16;
+        let inside = row >= d.top && row < d.top + rows && column + 2 >= d.x0 && column < d.right;
+        if (!inside && !clamp) || rows == 0 || d.lines.is_empty() {
+            return None;
+        }
+        let y = row.clamp(d.top, d.top + rows - 1);
+        let line = (d.first + usize::from(y - d.top)).min(d.lines.len() - 1);
+        let col = usize::from(column.saturating_sub(d.x0));
+        Some(Pos { line, col })
+    }
+
+    /// The selection, first place first.
+    fn range(&self) -> Option<(Pos, Pos)> {
+        let (a, b) = self.select?;
+        Some(if b < a { (b, a) } else { (a, b) })
+    }
+
+    /// The selected text, without the labels and indents beside it; a wrapped text is joined
+    /// up again.
+    fn selected_text(&self) -> String {
+        let (Some((a, b)), Some(d)) = (self.range(), &self.drawn) else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for i in a.line..=b.line.min(d.lines.len().saturating_sub(1)) {
+            let (shown, from, soft) = &d.lines[i];
+            let start = if i == a.line { a.col } else { 0 }.max(*from);
+            let end = if i == b.line { b.col } else { usize::MAX };
+            let part = if start > end {
+                String::new()
+            } else {
+                cells(shown, start, end).trim_end().to_owned()
+            };
+            if i > a.line {
+                out.push(if *soft { ' ' } else { '\n' });
+            }
+            out.push_str(&part);
+        }
+        out.trim().to_owned()
+    }
+
+    /// What `ctrl-y` copies: the selection, else the chosen proposal's prompt, in full, else
+    /// the last answer.
+    fn copy_text(&self) -> String {
+        if self.select.is_some() {
+            return self.selected_text();
+        }
+        if let Some(c) = &self.choice {
+            return c
+                .plan
+                .steps
+                .get(c.selected)
+                .map(|s| s.prompt.clone())
+                .unwrap_or_default();
+        }
+        self.chat
+            .turns
+            .last()
+            .map(|t| t.answer.clone())
+            .unwrap_or_default()
+    }
+
     /// The chosen prompts of the last answer, to send, when any of them can go now.
     fn send_chosen(&mut self) -> Option<Outcome> {
         let c = self.choice.as_mut()?;
@@ -349,7 +473,8 @@ impl Popup {
             .map_or(self.text.len(), |(i, _)| i)
     }
 
-    pub fn draw(&self, buf: &mut Buffer, screen: Rect, agents: &[Agent], t: f64) {
+    pub fn draw(&mut self, buf: &mut Buffer, screen: Rect, agents: &[Agent], t: f64) {
+        self.drawn = None;
         let width = screen.width.saturating_sub(6).min(104);
         if width < 40 || screen.height < 12 {
             return;
@@ -372,46 +497,44 @@ impl Popup {
             .add_modifier(Modifier::BOLD);
 
         // The chat, line by line, and the lines of the chosen proposal, to keep in view.
-        let mut lines: Vec<Vec<(String, Style)>> = Vec::new();
+        let mut lines: Vec<Row> = Vec::new();
         let mut focus = None;
-        let you = |lines: &mut Vec<Vec<(String, Style)>>, request: &str| {
-            for (i, l) in util::wrap(request, room.saturating_sub(5))
+        let you = |lines: &mut Vec<Row>, request: &str| {
+            for (i, (l, soft)) in wrapped(request, room.saturating_sub(5))
                 .into_iter()
                 .enumerate()
             {
                 let label = if i == 0 { "you  " } else { "     " };
-                lines.push(vec![
-                    (label.into(), dim),
-                    (l, text.add_modifier(Modifier::BOLD)),
-                ]);
+                let parts = vec![(label.into(), dim), (l, text.add_modifier(Modifier::BOLD))];
+                lines.push(Row::text(parts, 5, soft));
             }
-            lines.push(Vec::new());
+            lines.push(Row::blank());
         };
         let free = agents
             .iter()
             .filter(|a| send::refusal(a.status).is_none())
             .count();
         if self.chat.turns.is_empty() && matches!(self.stage, Stage::Ready) {
-            for l in util::wrap(
+            for (l, soft) in wrapped(
                 "Ask about the agents, or give work to hand out, then follow up on what it says. \
                  The chat carries on until ctrl-n starts a new one.",
                 room,
             ) {
-                lines.push(vec![(l, dim)]);
+                lines.push(Row::text(vec![(l, dim)], 0, soft));
             }
         }
         for (n, turn) in self.chat.turns.iter().enumerate() {
             if n > 0 {
-                lines.push(vec![("─".repeat(room.min(24)), dim)]);
-                lines.push(Vec::new());
+                lines.push(Row::rule(room, dim));
+                lines.push(Row::blank());
             }
             you(&mut lines, &turn.request);
-            for l in util::wrap(&turn.answer, room) {
-                lines.push(vec![(l, text)]);
+            for (l, soft) in wrapped(&turn.answer, room) {
+                lines.push(Row::text(vec![(l, text)], 0, soft));
             }
             let choice = self.choice.as_ref().filter(|c| c.turn == turn.id);
             if !turn.proposed.is_empty() {
-                lines.push(Vec::new());
+                lines.push(Row::blank());
             }
             match choice {
                 // The last answer's proposals, to choose from.
@@ -433,17 +556,21 @@ impl Popup {
                             .fg(theme::agent(kind).c())
                             .bg(bg.c())
                             .add_modifier(Modifier::BOLD);
-                        lines.push(vec![
+                        let lead = format!("{check} → ");
+                        let from = 2 + lead.width();
+                        let parts = vec![
                             (if chosen { "❯ " } else { "  " }.into(), who),
-                            (format!("{check} → "), if chosen { text } else { muted }),
+                            (lead, if chosen { text } else { muted }),
                             (step.to.describe(), who),
-                        ]);
+                        ];
+                        lines.push(Row::text(parts, from, false));
                         prompt_lines(&mut lines, &step.prompt, room, muted);
                         if let Some(why) = &step.blocked {
-                            lines.push(vec![
+                            let parts = vec![
                                 ("        ".into(), bad),
                                 (format!("✕ can't send now: {why}"), bad),
-                            ]);
+                            ];
+                            lines.push(Row::text(parts, 8, false));
                         }
                         if chosen {
                             focus = Some((start, lines.len()));
@@ -454,13 +581,13 @@ impl Popup {
                         .count();
                     if going > 0 {
                         let what = if going == 1 { "it" } else { "them" };
-                        lines.push(Vec::new());
-                        lines.push(vec![(
+                        lines.push(Row::blank());
+                        lines.push(Row::aside(vec![(
                             format!(
                                 "enter, or a reply like “ok”, sends {what} · anything else asks on"
                             ),
                             mark,
-                        )]);
+                        )]));
                     }
                 }
                 // Earlier ones: what they were, and what became of them.
@@ -471,42 +598,46 @@ impl Popup {
                             Some(d) => ("✕", bad, Some(d.text.as_str())),
                             None => ("·", dim, Some("not sent")),
                         };
-                        lines.push(vec![
-                            (format!("  {sign} → "), style),
+                        let lead = format!("  {sign} → ");
+                        let from = lead.width();
+                        let parts = vec![
+                            (lead, style),
                             (p.to.clone(), muted.add_modifier(Modifier::BOLD)),
-                        ]);
+                        ];
+                        lines.push(Row::text(parts, from, false));
                         prompt_lines(&mut lines, &p.prompt, room, dim);
                         if let Some(said) = said {
-                            for l in util::wrap(said, room.saturating_sub(8)) {
-                                lines.push(vec![("        ".into(), style), (l, style)]);
+                            for (l, soft) in wrapped(said, room.saturating_sub(8)) {
+                                let parts = vec![("        ".into(), style), (l, style)];
+                                lines.push(Row::text(parts, 8, soft));
                             }
                         }
                     }
                 }
             }
-            lines.push(Vec::new());
+            lines.push(Row::blank());
         }
         if let Stage::Thinking { since, request, .. } = &self.stage {
             if !self.chat.turns.is_empty() {
-                lines.push(vec![("─".repeat(room.min(24)), dim)]);
-                lines.push(Vec::new());
+                lines.push(Row::rule(room, dim));
+                lines.push(Row::blank());
             }
             you(&mut lines, request);
-            lines.push(vec![(
+            lines.push(Row::aside(vec![(
                 format!(
                     "{} thinking · {}s",
                     board::spinner(t),
                     since.elapsed().as_secs()
                 ),
                 mark,
-            )]);
-            lines.push(Vec::new());
+            )]));
+            lines.push(Row::blank());
         }
         if let Some(e) = &self.note {
-            for l in util::wrap(&format!("✕ {e}"), room) {
-                lines.push(vec![(l, bad)]);
+            for (l, soft) in wrapped(&format!("✕ {e}"), room) {
+                lines.push(Row::text(vec![(l, bad)], 0, soft));
             }
-            lines.push(Vec::new());
+            lines.push(Row::blank());
         }
 
         // The request being typed, at the bottom.
@@ -515,7 +646,12 @@ impl Popup {
         let shown_rows: Vec<&String> = rows.iter().skip(first_row).take(INPUT_LINES).collect();
         // The keys, or the short form of them when they don't fit along the border.
         let yes = self.choice.is_some() && master::confirms(&self.text);
-        let hints: [&str; 2] = if matches!(self.stage, Stage::Thinking { .. }) {
+        let hints: [&str; 2] = if self.select.is_some() {
+            [
+                " ctrl-y copy again · esc clear the selection ",
+                " ctrl-y copy · esc clear ",
+            ]
+        } else if matches!(self.stage, Stage::Thinking { .. }) {
             [
                 " type the next one · ctrl-c stop waiting · esc hide ",
                 " ctrl-c stop waiting · esc hide ",
@@ -527,13 +663,13 @@ impl Popup {
             ]
         } else if self.choice.is_some() && self.text.is_empty() {
             [
-                " ↑↓ choose · space on/off · enter send · type to follow up · ctrl-n new chat · esc hide ",
-                " ↑↓ choose · space on/off · enter send · esc hide ",
+                " ↑↓ choose · space on/off · enter send · ctrl-y copy prompt · ctrl-n new chat · esc hide ",
+                " ↑↓ choose · enter send · ctrl-y copy · esc hide ",
             ]
         } else {
             [
-                " enter ask · pgup pgdn scroll · ctrl-n new chat · esc hide ",
-                " enter ask · ctrl-n new chat · esc hide ",
+                " enter ask · drag or ctrl-y copy · pgup pgdn scroll · ctrl-n new chat · esc hide ",
+                " enter ask · ctrl-y copy · esc hide ",
             ]
         };
         let hint = if hints[0].chars().count() + 2 <= usize::from(width) {
@@ -579,6 +715,7 @@ impl Popup {
         let back = self.back.min(len.saturating_sub(chat_rows));
         let mut first = len.saturating_sub(chat_rows + back);
         if back == 0
+            && self.select.is_none()
             && let Some((a, b)) = focus
         {
             if b > first + chat_rows {
@@ -586,15 +723,34 @@ impl Popup {
             }
             first = first.min(a);
         }
-        for (row, parts) in lines.iter().skip(first).take(chat_rows).enumerate() {
+        let end = (first + chat_rows).min(len);
+        for (row, line) in lines[first..end].iter().enumerate() {
             let y = inner.y + row as u16;
             let mut x = x0;
-            for (s, style) in parts {
+            for (s, style) in &line.parts {
                 x = put(buf, x, y, s, right.saturating_sub(x), *style);
             }
         }
-        if chat_rows > 0 && first + chat_rows < len {
-            let more = format!(" ↓ {} more ", len - first - chat_rows);
+        // The selection, in reverse video.
+        if let Some((a, b)) = self.range() {
+            let top = a.line.max(first);
+            let bottom = end.min(b.line + 1).max(top);
+            for (i, line) in lines.iter().enumerate().take(bottom).skip(top) {
+                let from = if i == a.line { a.col } else { 0 }.max(line.from);
+                let to = if i == b.line { b.col } else { usize::MAX };
+                let last = to.min(line.shown().width().saturating_sub(1));
+                let y = inner.y + (i - first) as u16;
+                for c in from..=last {
+                    let x = x0.saturating_add(c as u16);
+                    if x >= right {
+                        break;
+                    }
+                    buf[(x, y)].modifier.insert(Modifier::REVERSED);
+                }
+            }
+        }
+        if chat_rows > 0 && end < len {
+            let more = format!(" ↓ {} more ", len - end);
             let x = right.saturating_sub(more.chars().count() as u16);
             put(
                 buf,
@@ -651,20 +807,116 @@ impl Popup {
                 buf[(x, y)].set_style(Style::new().fg(theme::INK.c()).bg(accent.c()));
             }
         }
+        self.drawn = Some(Drawn {
+            x0,
+            right,
+            top: inner.y,
+            rows: chat_rows,
+            first,
+            lines: lines
+                .into_iter()
+                .map(|l| (l.shown(), l.from, l.soft))
+                .collect(),
+        });
     }
 }
 
+/// A line of the chat as drawn, and what of it copies.
+struct Row {
+    parts: Vec<(String, Style)>,
+    /// The column the text that copies starts at: a label or an indent before it doesn't.
+    from: usize,
+    /// It goes on from the line above (a long text, wrapped) rather than starting a line.
+    soft: bool,
+}
+
+impl Row {
+    fn text(parts: Vec<(String, Style)>, from: usize, soft: bool) -> Row {
+        Row { parts, from, soft }
+    }
+
+    fn blank() -> Row {
+        Row::text(Vec::new(), 0, false)
+    }
+
+    /// A line about the chat rather than in it, which doesn't copy.
+    fn aside(parts: Vec<(String, Style)>) -> Row {
+        Row::text(parts, usize::MAX, false)
+    }
+
+    /// The rule between turns.
+    fn rule(room: usize, style: Style) -> Row {
+        Row::aside(vec![("─".repeat(room.min(24)), style)])
+    }
+
+    /// The line as it shows.
+    fn shown(&self) -> String {
+        self.parts.iter().map(|(s, _)| s.as_str()).collect()
+    }
+}
+
+/// Where the chat was drawn last, for the mouse: its columns and rows on the screen, the line
+/// at its top, and each line as it shows, where its copying starts and whether it goes on from
+/// the line above.
+struct Drawn {
+    x0: u16,
+    right: u16,
+    top: u16,
+    rows: usize,
+    first: usize,
+    lines: Vec<(String, usize, bool)>,
+}
+
+/// A place in the chat: a line of it, and a column in that line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Pos {
+    line: usize,
+    col: usize,
+}
+
+/// `text` wrapped to `width` columns, each line with whether it goes on from the one above.
+fn wrapped(text: &str, width: usize) -> Vec<(String, bool)> {
+    text.split('\n')
+        .flat_map(|paragraph| {
+            util::wrap(paragraph, width)
+                .into_iter()
+                .enumerate()
+                .map(|(i, l)| (l, i > 0))
+        })
+        .collect()
+}
+
+/// The characters of `text` that start in columns `from` to `to`, both included.
+fn cells(text: &str, from: usize, to: usize) -> String {
+    let mut out = String::new();
+    let mut col = 0;
+    for c in text.chars() {
+        if col > to {
+            break;
+        }
+        if col >= from {
+            out.push(c);
+        }
+        col += c.width().unwrap_or(0);
+    }
+    out
+}
+
 /// A proposal's prompt, indented, cut after a few lines.
-fn prompt_lines(lines: &mut Vec<Vec<(String, Style)>>, prompt: &str, room: usize, style: Style) {
-    let rows = util::wrap(prompt, room.saturating_sub(8));
+fn prompt_lines(lines: &mut Vec<Row>, prompt: &str, room: usize, style: Style) {
+    let rows = wrapped(prompt, room.saturating_sub(8));
     let cut = rows.len() > PROMPT_LINES;
-    for (j, l) in rows.into_iter().take(PROMPT_LINES).enumerate() {
+    for (j, (l, soft)) in rows.into_iter().take(PROMPT_LINES).enumerate() {
         let l = if cut && j == PROMPT_LINES - 1 {
             format!("{l} …")
         } else {
             l
         };
-        lines.push(vec![("        ".into(), style), (l, style)]);
+        lines.push(Row::text(
+            vec![("        ".into(), style), (l, style)],
+            8,
+            soft,
+        ));
     }
 }
 

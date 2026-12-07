@@ -640,7 +640,9 @@ were sent), so "and the other one?" or "give that to codex instead" work. `esc` 
 and `m` brings it back as it was, a request still on its way too (the footer says when its
 answer comes). The chat carries on after a restart, and the web view carries on the same one,
 until `ctrl-n` starts a new chat. It is kept in `~/.config/agent-boards/master-chat.json`,
-readable by you only.
+readable by you only. To copy from it, drag across the text (letting go copies it, without
+the labels beside it), or press `ctrl-y` for the last answer, or, while it proposes prompts,
+the chosen prompt in full.
 
 `ask` asks before sending (`--yes` skips that). A prompt for an agent that is working or
 waiting on its own prompt isn't sent. A new agent opens in a new tab and gets its prompt once

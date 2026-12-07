@@ -474,11 +474,10 @@ impl App {
                             _ => {}
                         }
                     } else if let Some(popup) = self.master.as_mut().filter(|m| m.shown) {
-                        // The wheel scrolls the chat; nothing behind it takes a click.
-                        match m.kind {
-                            MouseEventKind::ScrollUp => popup.scroll(3),
-                            MouseEventKind::ScrollDown => popup.scroll(-3),
-                            _ => {}
+                        // The wheel scrolls the chat and a drag copies from it; nothing behind
+                        // it takes a click.
+                        if let Some(text) = popup.mouse(m) {
+                            self.copy(&text);
                         }
                     } else if web || self.filtering.is_some() || self.guard.is_some() {
                         // The dialog is keyboard only; clicks don't reach what's behind it.
@@ -547,6 +546,7 @@ impl App {
                     masterview::Outcome::Stay => {}
                     // The chat stays as it is, a request on its way too, for `m` to show again.
                     masterview::Outcome::Hide => popup.shown = false,
+                    masterview::Outcome::Copy(text) => self.copy(&text),
                     masterview::Outcome::Send(steps) => {
                         let results = self.send_steps(&steps);
                         if let Some(popup) = &mut self.master {
@@ -1715,7 +1715,7 @@ impl App {
         if let Some(c) = &self.compose {
             draw_compose(f, area, c, t);
         }
-        if let Some(popup) = self.master.as_ref().filter(|m| m.shown) {
+        if let Some(popup) = self.master.as_mut().filter(|m| m.shown) {
             let agents = self
                 .snapshot
                 .as_ref()
