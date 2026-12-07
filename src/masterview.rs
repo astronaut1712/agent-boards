@@ -17,7 +17,7 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::board::{self, put};
 use crate::launch;
-use crate::master::{Chat, Delivered, Master, Plan, Step, Target, Turn};
+use crate::master::{self, Chat, Delivered, Master, Plan, Step, Target, Turn};
 use crate::model::{Agent, Status};
 use crate::send;
 use crate::{theme, util};
@@ -71,6 +71,7 @@ const PROMPT_LINES: usize = 4;
 const INPUT_LINES: usize = 4;
 /// Lines `PgUp` and `PgDn` scroll by.
 const PAGE: usize = 10;
+const NOTHING_TO_SEND: &str = "nothing to send: no proposed prompt is chosen, or none can go now";
 
 impl Popup {
     pub fn open(master: Master) -> Self {
@@ -236,21 +237,22 @@ impl Popup {
                     _ => self.scroll(if up { 1 } else { -1 }),
                 }
             }
-            KeyCode::Enter if !self.text.trim().is_empty() => {
-                if !thinking {
-                    self.ask(agents);
+            KeyCode::Enter if thinking => {}
+            // A plain yes ("ok", "gửi đi") to the prompts proposed last sends them, as a
+            // reply would be expected to.
+            KeyCode::Enter if self.choice.is_some() && master::confirms(&self.text) => {
+                match self.send_chosen() {
+                    Some(send) => {
+                        self.set_text("");
+                        return send;
+                    }
+                    None => self.note = Some(NOTHING_TO_SEND.into()),
                 }
             }
+            KeyCode::Enter if !self.text.trim().is_empty() => self.ask(agents),
             KeyCode::Enter => {
-                if let Some(c) = self.choice.as_mut().filter(|_| !thinking) {
-                    let chosen: Vec<usize> = (0..c.plan.steps.len())
-                        .filter(|&i| c.on[i] && c.plan.steps[i].blocked.is_none())
-                        .collect();
-                    if !chosen.is_empty() {
-                        let steps = chosen.iter().map(|&i| c.plan.steps[i].clone()).collect();
-                        c.sending = chosen;
-                        return Outcome::Send(steps);
-                    }
+                if let Some(send) = self.send_chosen() {
+                    return send;
                 }
             }
             // With nothing typed, space leaves a proposal out or takes it back.
@@ -278,6 +280,20 @@ impl Popup {
             _ => {}
         }
         Outcome::Stay
+    }
+
+    /// The chosen prompts of the last answer, to send, when any of them can go now.
+    fn send_chosen(&mut self) -> Option<Outcome> {
+        let c = self.choice.as_mut()?;
+        let chosen: Vec<usize> = (0..c.plan.steps.len())
+            .filter(|&i| c.on[i] && c.plan.steps[i].blocked.is_none())
+            .collect();
+        if chosen.is_empty() {
+            return None;
+        }
+        let steps = chosen.iter().map(|&i| c.plan.steps[i].clone()).collect();
+        c.sending = chosen;
+        Some(Outcome::Send(steps))
     }
 
     /// Hands the request to the master, with the chat so far, to answer in the background.
@@ -433,6 +449,19 @@ impl Popup {
                             focus = Some((start, lines.len()));
                         }
                     }
+                    let going = (0..c.plan.steps.len())
+                        .filter(|&i| c.on[i] && c.plan.steps[i].blocked.is_none())
+                        .count();
+                    if going > 0 {
+                        let what = if going == 1 { "it" } else { "them" };
+                        lines.push(Vec::new());
+                        lines.push(vec![(
+                            format!(
+                                "enter, or a reply like “ok”, sends {what} · anything else asks on"
+                            ),
+                            mark,
+                        )]);
+                    }
                 }
                 // Earlier ones: what they were, and what became of them.
                 None => {
@@ -485,10 +514,16 @@ impl Popup {
         let first_row = (rows.len().saturating_sub(INPUT_LINES)).min(row);
         let shown_rows: Vec<&String> = rows.iter().skip(first_row).take(INPUT_LINES).collect();
         // The keys, or the short form of them when they don't fit along the border.
+        let yes = self.choice.is_some() && master::confirms(&self.text);
         let hints: [&str; 2] = if matches!(self.stage, Stage::Thinking { .. }) {
             [
                 " type the next one · ctrl-c stop waiting · esc hide ",
                 " ctrl-c stop waiting · esc hide ",
+            ]
+        } else if yes {
+            [
+                " enter sends the chosen prompts · ctrl-u clear · esc hide ",
+                " enter send · esc hide ",
             ]
         } else if self.choice.is_some() && self.text.is_empty() {
             [
@@ -584,6 +619,8 @@ impl Popup {
         if self.text.is_empty() {
             let placeholder = if self.chat.turns.is_empty() {
                 "ask about the agents, or give work to hand out"
+            } else if self.choice.is_some() {
+                "enter or “ok” sends the prompt above; anything else asks on"
             } else {
                 "follow up, or ask something else"
             };

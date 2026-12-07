@@ -620,6 +620,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
 .mstep .no { display: flex; gap: 8px; margin-top: 8px; font-size: 12px; line-height: 16px; color: var(--text2); }
 .mstep .no .ic { width: 14px; height: 14px; color: var(--failed); }
 .mgo { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+.mgo .mor { font-size: 12px; line-height: 16px; color: var(--text3); }
 .primary {
   appearance: none; display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 16px; border: 0; border-radius: 10px; cursor: pointer;
   font-size: 13px; font-weight: 500; color: var(--bg); background: var(--text); transition: transform .15s var(--ease);
@@ -2556,8 +2557,30 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
   function mcomposer() {
     const thinking = !!(M.job && M.job.state === "thinking");
     const ta = $("mprompt");
-    ta.placeholder = thinking ? "The master is on it\u2026" : M.turns.length ? "Follow up, or ask something else" : "Ask, or give work to hand out";
+    ta.placeholder = thinking ? "The master is on it\u2026" : pending().length ? "Reply \u201cok\u201d to send the prompt above, or ask on"
+      : M.turns.length ? "Follow up, or ask something else" : "Ask, or give work to hand out";
     $("msend").disabled = thinking || M.asking || expired || !ta.value.trim();
+  }
+
+  // The chosen prompts of the last answer, while they can still go.
+  function pending() {
+    const j = M.job;
+    if (!j || j.state !== "done" || j.sent || M.sending) return [];
+    // Not when the chat went on past that answer (in the dashboard, say).
+    const last = M.turns.length ? M.turns[M.turns.length - 1].id : null;
+    if (j.turn && M.turns.some((t) => t.id === j.turn) && last !== j.turn) return [];
+    return (j.steps || []).map((s, i) => (!s.blocked && M.chosen.has(i) ? i : -1)).filter((i) => i >= 0);
+  }
+
+  // A plain yes to the prompts proposed last ("ok", "send it", "gửi đi") sends them rather
+  // than asking the master again. The dashboard knows the same words (master::confirms).
+  const YES_WORDS = new Set(("ok okay oke okie okela yes y yeah yep sure go ahead send it them that this the prompt prompts all do " +
+    "confirm please now again u uh um uhm co duoc dong gui giao di luon lai lam chay nhe nha nhen a vay het").split(" "));
+  const YES = new Set("ok okay oke okie okela yes y yeah yep sure go send do confirm u uh um uhm co duoc dong gui giao lam chay".split(" "));
+  function confirms(text) {
+    const words = text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\u0111/g, "d")
+      .split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    return words.length >= 1 && words.length <= 6 && words.every((w) => YES_WORDS.has(w)) && words.some((w) => YES.has(w));
   }
 
   const youSaid = (text, secs) => h("div", {class: "mturn"},
@@ -2629,7 +2652,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
         const go = h("button", {type: "button", class: "primary", text: M.sending ? "Sending\u2026" : n ? "Send " + plural(n, "prompt", "prompts") : "Choose what to send"});
         go.disabled = !n || M.sending;
         go.addEventListener("click", sendSteps);
-        turn.append(h("div", {class: "mgo"}, go));
+        turn.append(h("div", {class: "mgo"}, go, n && !M.sending ? h("span", {class: "mor", text: "or reply \u201cok\u201d"}) : null));
       }
     }
     return out;
@@ -2669,6 +2692,12 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     const ta = $("mprompt");
     const request = ta.value.trim();
     if (!request || M.asking || (M.job && M.job.state === "thinking")) return;
+    if (pending().length && confirms(request)) {
+      ta.value = "";
+      mautosize();
+      sendSteps();
+      return;
+    }
     M.asking = true;
     mcomposer();
     try {

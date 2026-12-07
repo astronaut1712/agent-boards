@@ -634,12 +634,13 @@ about, or a new agent there when none is running. It takes a few seconds.
 Nothing is sent until you say so. In the dashboard, `m` opens the chat over the board: type
 the request and press `enter`. The answer and the prompts it proposes show in the chat, each
 with a checkbox: `↑`/`↓` choose one, `space` leaves it out, and `enter` with nothing typed
-sends them. To follow up, just type: each request goes with the chat before it (its last 12
-turns, and which prompts were sent), so "and the other one?" or "give that to codex instead"
-work. `esc` hides the chat and `m` brings it back as it was, a request still on its way too
-(the footer says when its answer comes). The chat carries on after a restart, and the web
-view carries on the same one, until `ctrl-n` starts a new chat. It is kept in
-`~/.config/agent-boards/master-chat.json`, readable by you only.
+sends them, as does a reply that only says yes ("ok", "send it", "gửi đi"). Anything else is a
+follow-up: each request goes with the chat before it (its last 12 turns, and which prompts
+were sent), so "and the other one?" or "give that to codex instead" work. `esc` hides the chat
+and `m` brings it back as it was, a request still on its way too (the footer says when its
+answer comes). The chat carries on after a restart, and the web view carries on the same one,
+until `ctrl-n` starts a new chat. It is kept in `~/.config/agent-boards/master-chat.json`,
+readable by you only.
 
 `ask` asks before sending (`--yes` skips that). A prompt for an agent that is working or
 waiting on its own prompt isn't sent. A new agent opens in a new tab and gets its prompt once
@@ -952,8 +953,8 @@ In any of them:
 - **ask the master** with `--send`: the button at the top opens the master's chat, the same
   one as `m` on the dashboard. The answer comes back on the page (the master takes a while;
   the page waits for it), with the prompts it proposes, each with a checkbox; nothing is sent
-  until you tap Send. Type again to follow up; the pencil starts a new chat. It needs Claude
-  Code or Codex installed, as the master does
+  until you tap Send or reply "ok". Type again to follow up; the pencil starts a new chat. It
+  needs Claude Code or Codex installed, as the master does
 
 ```sh
 agent-boards serve                 # on the local network, port 8787

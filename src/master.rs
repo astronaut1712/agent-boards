@@ -42,6 +42,7 @@ Reply with exactly one JSON object and nothing else:
 
 - "answer": a short reply in the language of the request. For a question about the agents, the answer itself. For work, who gets it and why, or why nobody can take it now.
 - "dispatch": only when the request asks for work to be done; otherwise []. Use only pids and folders that appear in the data.
+- A dispatch only proposes: nothing is sent until the user says so. In "answer", say what you propose and to whom ("health can take it: …"); never say it was sent, given or handed out. The conversation tells which earlier proposals were sent.
 - Give work to the agent working in the folder (or project) the work is about. Only an agent with "can_take_prompt": true can take a prompt now. When the right agent can't, say so in "answer"; don't hand its work to an agent in another folder.
 - An agent may have a "name" the user gave it; a request that names an agent means that one.
 - When no agent works in that folder, start one there with "new", as an agent kind that worked in that folder before (else "claude").
@@ -253,6 +254,55 @@ impl Master {
         }
         Ok(result)
     }
+}
+
+/// Whether a reply to the master only says yes to the prompts it proposed last ("ok", "send
+/// it", "gửi đi"): those are sent then, the way `enter` sends them, rather than asked about.
+/// The web page has the same words.
+pub fn confirms(text: &str) -> bool {
+    // Every word one of these, Vietnamese without its accents.
+    const WORDS: &[&str] = &[
+        "ok", "okay", "oke", "okie", "okela", "yes", "y", "yeah", "yep", "sure", "go", "ahead",
+        "send", "it", "them", "that", "this", "the", "prompt", "prompts", "all", "do", "confirm",
+        "please", "now", "again", "u", "uh", "um", "uhm", "co", "duoc", "dong", "gui", "giao",
+        "di", "luon", "lai", "lam", "chay", "nhe", "nha", "nhen", "a", "vay", "het",
+    ];
+    // At least one of these.
+    const YES: &[&str] = &[
+        "ok", "okay", "oke", "okie", "okela", "yes", "y", "yeah", "yep", "sure", "go", "send",
+        "do", "confirm", "u", "uh", "um", "uhm", "co", "duoc", "dong", "gui", "giao", "lam",
+        "chay",
+    ];
+    let plain: String = text
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| {
+            if c.is_alphanumeric() {
+                unaccent(c)
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let words: Vec<&str> = plain.split_whitespace().collect();
+    (1..=6).contains(&words.len())
+        && words.iter().all(|w| WORDS.contains(w))
+        && words.iter().any(|w| YES.contains(w))
+}
+
+/// A Vietnamese letter without its accents.
+fn unaccent(c: char) -> char {
+    const FROM: [&str; 7] = [
+        "àáảãạăằắẳẵặâầấẩẫậ",
+        "èéẻẽẹêềếểễệ",
+        "ìíỉĩị",
+        "òóỏõọôồốổỗộơờớởỡợ",
+        "ùúủũụưừứửữự",
+        "ỳýỷỹỵ",
+        "đ",
+    ];
+    const TO: [char; 7] = ['a', 'e', 'i', 'o', 'u', 'y', 'd'];
+    FROM.iter().position(|s| s.contains(c)).map_or(c, |i| TO[i])
 }
 
 /// The chat with the master, kept in `~/.config/agent-boards/master-chat.json` (readable by
