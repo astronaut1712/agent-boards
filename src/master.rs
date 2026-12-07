@@ -5,15 +5,18 @@
 //! agent-boards knows of each running session and the folders agents worked in. It answers,
 //! and may propose a prompt for the agent that should do the work, or a new agent in a folder.
 //! Nothing is sent until you say so.
+//!
+//! The dashboard and the web view keep one chat with it: each request goes with the turns
+//! before it, so it can follow up on them, until a new chat starts.
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,6 +27,10 @@ use crate::{jira, send, util, view};
 
 /// How long the master gets to answer.
 const TIMEOUT: Duration = Duration::from_secs(180);
+/// The turns of the chat that go with a request; older ones are left out.
+const HISTORY_TURNS: usize = 12;
+/// The turns a chat keeps; older ones are dropped.
+const KEEP_TURNS: usize = 100;
 
 /// What the master is told, before the request and the data.
 const BRIEF: &str = r#"You are the master of the AI coding agents running on this computer: you see all of them, and you hand out work. Use only the data below; you have no tools.
@@ -39,7 +46,8 @@ Reply with exactly one JSON object and nothing else:
 - An agent may have a "name" the user gave it; a request that names an agent means that one.
 - When no agent works in that folder, start one there with "new", as an agent kind that worked in that folder before (else "claude").
 - A "prompt" is what that agent reads as its next instruction: self-contained and specific, in the language of the request.
-- Split work between agents only when it really is separate work in separate folders."#;
+- Split work between agents only when it really is separate work in separate folders.
+- A request may follow up on the conversation before it ("and the other one?", "give that to codex instead"): read it in that light, but go by the data, which is the current one."#;
 
 /// `~/.config/agent-boards/master.json`; everything is optional.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -103,10 +111,24 @@ impl Master {
         }
     }
 
-    /// Asks it, and checks what it proposes against the running agents.
-    pub fn ask(&self, request: &str, agents: &[Agent], folders: &[Folder]) -> Result<Plan> {
+    /// Asks it, after the turns of the chat so far, and checks what it proposes against the
+    /// running agents.
+    pub fn ask(
+        &self,
+        request: &str,
+        history: &[Turn],
+        agents: &[Agent],
+        folders: &[Folder],
+    ) -> Result<Plan> {
         let data = context(agents, folders);
-        let prompt = format!("{BRIEF}\n\nThe request:\n{request}\n\nThe data:\n{data}\n");
+        let prompt = match earlier(history) {
+            None => format!("{BRIEF}\n\nThe request:\n{request}\n\nThe data:\n{data}\n"),
+            Some(earlier) => format!(
+                "{BRIEF}\n\nThe conversation so far, oldest first. The data further down is as of \
+                 now: the agents may have moved on since.\n{earlier}\n\nThe request, which may \
+                 follow up on the conversation:\n{request}\n\nThe data:\n{data}\n"
+            ),
+        };
         let reply = self.run(&prompt)?;
         Ok(check(parse(&reply), agents, folders))
     }
@@ -231,6 +253,202 @@ impl Master {
         }
         Ok(result)
     }
+}
+
+/// The chat with the master, kept in `~/.config/agent-boards/master-chat.json` (readable by
+/// you only): the dashboard and the web view carry on the same one, across restarts too, until
+/// a new chat starts.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chat {
+    /// Tells this chat from the next one: the answer to a request asked before a new chat
+    /// started doesn't land in the new one.
+    pub id: u64,
+    pub turns: Vec<Turn>,
+}
+
+/// A request and the master's answer to it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Turn {
+    pub id: u64,
+    pub at: DateTime<Utc>,
+    pub request: String,
+    pub answer: String,
+    /// The prompts it proposed, and what became of those that were sent.
+    #[serde(default)]
+    pub proposed: Vec<Proposed>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Proposed {
+    /// Who it was for, as `Target::describe` puts it.
+    pub to: String,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<Delivered>,
+}
+
+/// What became of a prompt that was sent: what was done, or what went wrong.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Delivered {
+    pub ok: bool,
+    pub text: String,
+}
+
+impl Chat {
+    pub fn path() -> PathBuf {
+        jira::config_dir().join("master-chat.json")
+    }
+
+    /// The chat as saved, if there is one that can be read.
+    pub fn read() -> Option<Chat> {
+        let bytes = std::fs::read(Self::path()).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// The chat so far, or an empty one.
+    pub fn load() -> Chat {
+        Self::read().unwrap_or_default()
+    }
+
+    /// Starts a new chat in place of the one so far.
+    pub fn start() -> Result<Chat> {
+        let chat = Chat {
+            id: fresh_id(),
+            turns: Vec::new(),
+        };
+        chat.save()?;
+        Ok(chat)
+    }
+
+    /// Adds the answer to `request` to the chat `id` as saved, unless a new chat started
+    /// meanwhile. Gives the new turn's id, if it was added, and the chat as it is now.
+    pub fn record(id: u64, request: &str, plan: &Plan) -> Result<(Option<u64>, Chat)> {
+        let mut chat = Self::load();
+        if chat.id != id {
+            return Ok((None, chat));
+        }
+        let turn = chat.push(request, plan);
+        chat.save()?;
+        Ok((Some(turn), chat))
+    }
+
+    /// Notes what became of the prompts of turn `turn` that were sent, by their place in it,
+    /// in the chat as saved; gives the chat as it is now.
+    pub fn delivered(turn: u64, results: &[(usize, Delivered)]) -> Result<Chat> {
+        let mut chat = Self::load();
+        if chat.mark(turn, results) {
+            chat.save()?;
+        }
+        Ok(chat)
+    }
+
+    /// Adds a turn; gives its id.
+    pub fn push(&mut self, request: &str, plan: &Plan) -> u64 {
+        let id = fresh_id();
+        self.turns.push(Turn {
+            id,
+            at: Utc::now(),
+            request: request.to_owned(),
+            answer: plan.answer.clone(),
+            proposed: plan
+                .steps
+                .iter()
+                .map(|s| Proposed {
+                    to: s.to.describe(),
+                    prompt: s.prompt.clone(),
+                    sent: None,
+                })
+                .collect(),
+        });
+        let extra = self.turns.len().saturating_sub(KEEP_TURNS);
+        self.turns.drain(..extra);
+        id
+    }
+
+    /// Notes what became of the prompts of a turn that were sent; says whether it has the turn.
+    pub fn mark(&mut self, turn: u64, results: &[(usize, Delivered)]) -> bool {
+        let Some(t) = self.turns.iter_mut().find(|t| t.id == turn) else {
+            return false;
+        };
+        for (i, done) in results {
+            if let Some(p) = t.proposed.get_mut(*i) {
+                p.sent = Some(done.clone());
+            }
+        }
+        true
+    }
+
+    /// Written next to the file, then moved over it, readable by you only: it holds what you
+    /// asked and what the agents were told.
+    fn save(&self) -> Result<()> {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let path = Self::path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let text = serde_json::to_string_pretty(self)? + "\n";
+        // Its own name, so two saves at once (the dashboard and its web view) don't meet.
+        let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), fresh_id()));
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .with_context(|| format!("writing {}", util::short_path(&tmp)))?;
+        f.write_all(text.as_bytes())?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::rename(&tmp, &path)
+            .with_context(|| format!("writing {}", util::short_path(&path)))?;
+        Ok(())
+    }
+}
+
+/// An id that a later one won't repeat: nanoseconds since 1970.
+fn fresh_id() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1, |d| d.as_nanos() as u64)
+        .max(1)
+}
+
+/// The last turns of the chat as the master reads them, texts cut short; nothing before the
+/// first.
+fn earlier(history: &[Turn]) -> Option<String> {
+    if history.is_empty() {
+        return None;
+    }
+    let now = Utc::now();
+    let from = history.len().saturating_sub(HISTORY_TURNS);
+    let turns: Vec<Value> = history[from..]
+        .iter()
+        .map(|t| {
+            let proposed: Vec<Value> = t
+                .proposed
+                .iter()
+                .map(|p| {
+                    let sent = match &p.sent {
+                        None => "no".to_owned(),
+                        Some(d) if d.ok => format!("yes: {}", util::one_line(&d.text, 200)),
+                        Some(d) => format!("failed: {}", util::one_line(&d.text, 200)),
+                    };
+                    json!({
+                        "to": p.to,
+                        "prompt": util::one_line(&p.prompt, 600),
+                        "sent": sent,
+                    })
+                })
+                .collect();
+            json!({
+                "asked": format!("{} ago", util::fmt_duration(now - t.at)),
+                "request": util::one_line(&t.request, 1000),
+                "answer": util::one_line(&t.answer, 1500),
+                "proposed": proposed,
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&turns).ok()
 }
 
 /// What the master proposes, checked against what is running.

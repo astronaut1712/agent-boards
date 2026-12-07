@@ -134,7 +134,8 @@ struct Job {
 
 enum JobState {
     Thinking,
-    Done(master::Plan),
+    /// The answer, and its turn in the chat, unless a new chat started meanwhile.
+    Done(master::Plan, Option<u64>),
     Failed(String),
 }
 
@@ -850,6 +851,8 @@ fn route(req: &Request, shared: &Shared) -> Resp {
         ),
         "/api/sprites" if !post => Resp::json(200, shared.sprites.clone()),
         "/api/master" if post => ask_master(req, shared),
+        "/api/master" => master_chat(shared),
+        "/api/master/new" if post => new_chat(req, shared),
         _ => {
             if let Some(rest) = path.strip_prefix("/api/agents/") {
                 return agent(req, rest, shared);
@@ -1186,10 +1189,17 @@ fn ask_master(req: &Request, shared: &Shared) -> Resp {
     let state = Arc::new(Mutex::new(JobState::Thinking));
     {
         let (state, request) = (Arc::clone(&state), request.clone());
+        // It carries on the chat the dashboard keeps too.
+        let chat = master::Chat::load();
         thread::spawn(move || {
             let folders = crate::launch::folders(&agents);
-            let done = match master.ask(&request, &agents, &folders) {
-                Ok(plan) => JobState::Done(plan),
+            let done = match master.ask(&request, &chat.turns, &agents, &folders) {
+                Ok(plan) => {
+                    let turn = master::Chat::record(chat.id, &request, &plan)
+                        .ok()
+                        .and_then(|(turn, _)| turn);
+                    JobState::Done(plan, turn)
+                }
                 Err(e) => JobState::Failed(format!("{e:#}")),
             };
             *lock(&state) = done;
@@ -1208,6 +1218,46 @@ fn ask_master(req: &Request, shared: &Shared) -> Resp {
         req.client()
     ));
     Resp::json(200, api::job_started(id))
+}
+
+/// `/api/master`: the chat with the master so far, and the request it is on, if any.
+fn master_chat(shared: &Shared) -> Resp {
+    if !shared.send || shared.master.is_none() {
+        return Resp::json(
+            403,
+            api::error("the master is off; start the server with --send"),
+        );
+    }
+    let thinking = lock(&shared.jobs)
+        .all
+        .iter()
+        .rev()
+        .find(|j| matches!(*lock(&j.state), JobState::Thinking))
+        .map(|j| j.id);
+    Resp::json(200, api::chat(&master::Chat::load(), thinking))
+}
+
+/// `POST /api/master/new`: a new chat, in place of the one so far.
+fn new_chat(req: &Request, shared: &Shared) -> Resp {
+    if let Some(no) = may_change(req, shared, "the master") {
+        return no;
+    }
+    if shared.master.is_none() {
+        return Resp::json(
+            404,
+            api::error("the master needs Claude Code (`claude`) or Codex (`codex`) installed"),
+        );
+    }
+    match master::Chat::start() {
+        Ok(chat) => {
+            shared.log(format!(
+                "web: started a new chat with the master from {}",
+                req.client()
+            ));
+            Resp::json(200, api::chat(&chat, None))
+        }
+        Err(e) => Resp::json(500, api::error(&format!("{e:#}"))),
+    }
 }
 
 /// `/api/master/<id>`: the master's answer once it has one; `POST /api/master/<id>/send` with
@@ -1232,16 +1282,20 @@ fn master_job(req: &Request, rest: &str, shared: &Shared) -> Resp {
             let state = lock(&job.state);
             let body = match &*state {
                 JobState::Thinking => api::job(id, &job.request, job.at.elapsed(), None, None),
-                JobState::Done(plan) => api::job(
+                JobState::Done(plan, turn) => api::job(
                     id,
                     &job.request,
                     job.at.elapsed(),
-                    Some(Ok(plan)),
+                    Some((Ok(plan), *turn)),
                     job.sent.as_deref(),
                 ),
-                JobState::Failed(e) => {
-                    api::job(id, &job.request, job.at.elapsed(), Some(Err(e)), None)
-                }
+                JobState::Failed(e) => api::job(
+                    id,
+                    &job.request,
+                    job.at.elapsed(),
+                    Some((Err(e), None)),
+                    None,
+                ),
             };
             Resp::json(200, body)
         }
@@ -1268,7 +1322,7 @@ fn send_steps(req: &Request, shared: &Shared, id: u64) -> Resp {
     if steps.is_empty() {
         return Resp::json(400, api::error("choose what to send"));
     }
-    let plan = {
+    let (plan, turn) = {
         let mut jobs = lock(&shared.jobs);
         let Some(job) = jobs.all.iter_mut().find(|j| j.id == id) else {
             return Resp::json(404, api::error("no such request; ask again"));
@@ -1276,8 +1330,8 @@ fn send_steps(req: &Request, shared: &Shared, id: u64) -> Resp {
         if job.sent.is_some() {
             return Resp::json(409, api::error("these were sent already"));
         }
-        let plan = match &*lock(&job.state) {
-            JobState::Done(plan) => plan.clone(),
+        let (plan, turn) = match &*lock(&job.state) {
+            JobState::Done(plan, turn) => (plan.clone(), *turn),
             _ => return Resp::json(409, api::error("the master hasn't answered yet")),
         };
         if steps.iter().any(|&i| i >= plan.steps.len()) {
@@ -1285,7 +1339,7 @@ fn send_steps(req: &Request, shared: &Shared, id: u64) -> Resp {
         }
         // Taken: a second click can't send them again.
         job.sent = Some(Vec::new());
-        plan
+        (plan, turn)
     };
     let agents = shared
         .snapshot()
@@ -1319,6 +1373,22 @@ fn send_steps(req: &Request, shared: &Shared, id: u64) -> Resp {
         results.len(),
         req.client()
     ));
+    // The chat says what became of them.
+    if let Some(turn) = turn {
+        let done: Vec<(usize, master::Delivered)> = results
+            .iter()
+            .map(|r| {
+                let done = master::Delivered {
+                    ok: r.ok,
+                    text: r.text.clone(),
+                };
+                (r.step, done)
+            })
+            .collect();
+        if let Err(e) = master::Chat::delivered(turn, &done) {
+            shared.log(format!("web: couldn't save the master's chat: {e:#}"));
+        }
+    }
     let body = api::sent_steps(&results);
     if let Some(job) = lock(&shared.jobs).all.iter_mut().find(|j| j.id == id) {
         job.sent = Some(results);

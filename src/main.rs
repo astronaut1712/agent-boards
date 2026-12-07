@@ -687,7 +687,7 @@ fn ask_master(
     if std::io::stderr().is_terminal() {
         eprintln!("asking the master ({})…", master.describe());
     }
-    let plan = master.ask(request, &agents, &launch::folders(&agents))?;
+    let plan = master.ask(request, &[], &agents, &launch::folders(&agents))?;
     if json {
         println!("{}", serde_json::to_string_pretty(&plan)?);
         return Ok(());

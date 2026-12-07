@@ -442,7 +442,7 @@ impl App {
                     let web = self.web.as_ref().is_some_and(|w| w.shown);
                     if self.help.is_some() || web || self.guard.is_some() {
                         // The guard's list takes no text.
-                    } else if let Some(m) = &mut self.master {
+                    } else if let Some(m) = self.master.as_mut().filter(|m| m.shown) {
                         m.paste(&text);
                     } else if self.filtering.is_some() {
                         // Nothing in the filter dialog takes pasted text.
@@ -464,11 +464,14 @@ impl App {
                             MouseEventKind::ScrollUp => h.scroll_by(-3),
                             _ => {}
                         }
-                    } else if web
-                        || self.filtering.is_some()
-                        || self.master.is_some()
-                        || self.guard.is_some()
-                    {
+                    } else if let Some(popup) = self.master.as_mut().filter(|m| m.shown) {
+                        // The wheel scrolls the chat; nothing behind it takes a click.
+                        match m.kind {
+                            MouseEventKind::ScrollUp => popup.scroll(3),
+                            MouseEventKind::ScrollDown => popup.scroll(-3),
+                            _ => {}
+                        }
+                    } else if web || self.filtering.is_some() || self.guard.is_some() {
                         // The dialog is keyboard only; clicks don't reach what's behind it.
                     } else if self.picker.is_some() {
                         self.picker_mouse(m, wake);
@@ -525,7 +528,7 @@ impl App {
                 }
                 continue;
             }
-            if let Some(popup) = &mut self.master {
+            if let Some(popup) = self.master.as_mut().filter(|m| m.shown) {
                 let agents = self
                     .snapshot
                     .as_ref()
@@ -533,10 +536,13 @@ impl App {
                     .unwrap_or_default();
                 match popup.key(key, agents) {
                     masterview::Outcome::Stay => {}
-                    masterview::Outcome::Close => self.master = None,
+                    // The chat stays as it is, a request on its way too, for `m` to show again.
+                    masterview::Outcome::Hide => popup.shown = false,
                     masterview::Outcome::Send(steps) => {
-                        self.master = None;
-                        self.send_steps(&steps);
+                        let results = self.send_steps(&steps);
+                        if let Some(popup) = &mut self.master {
+                            popup.delivered(results);
+                        }
                         let _ = wake.send(());
                     }
                 }
@@ -766,8 +772,12 @@ impl App {
         }
     }
 
-    /// `m`: the master's popup.
+    /// `m`: the master's chat, as it was left.
     fn open_master(&mut self) {
+        if let Some(popup) = &mut self.master {
+            popup.show();
+            return;
+        }
         match master::Settings::load().and_then(|s| master::Master::pick(&s)) {
             Ok(m) => self.master = Some(masterview::Popup::open(m)),
             Err(e) => self.notify(format!("{e:#}"), true),
@@ -777,8 +787,14 @@ impl App {
     /// Takes the master's answer when it comes, and hands prompts to the new agents it
     /// started once they are up.
     fn master_tick(&mut self) {
-        if let Some(popup) = &mut self.master {
-            popup.tick();
+        if let Some(popup) = &mut self.master
+            && let Some(answered) = popup.tick()
+            && !popup.shown
+        {
+            match answered {
+                true => self.notify("the master answered: m shows it".into(), false),
+                false => self.notify("the master couldn't answer: m shows why".into(), true),
+            }
         }
         if self.handoffs.len() > 0 {
             let agents = self.agents().to_vec();
@@ -789,21 +805,19 @@ impl App {
         }
     }
 
-    /// Sends what was chosen in the master's answer.
-    fn send_steps(&mut self, steps: &[master::Step]) {
+    /// Sends what was chosen in the master's answer; says what became of each, in order.
+    fn send_steps(&mut self, steps: &[master::Step]) -> Vec<(bool, String)> {
         let agents = self.agents().to_vec();
-        let mut said = Vec::new();
-        let mut failed = false;
+        let mut results = Vec::new();
         for step in steps {
-            match master::send(step, &agents, &mut self.handoffs) {
-                Ok(done) => said.push(done),
-                Err(e) => {
-                    failed = true;
-                    said.push(format!("{}: {e:#}", step.to.describe()));
-                }
-            }
+            results.push(match master::send(step, &agents, &mut self.handoffs) {
+                Ok(done) => (true, done),
+                Err(e) => (false, format!("{}: {e:#}", step.to.describe())),
+            });
         }
-        self.notify(said.join(" · "), failed);
+        let said: Vec<&str> = results.iter().map(|(_, text)| text.as_str()).collect();
+        self.notify(said.join(" · "), results.iter().any(|(ok, _)| !ok));
+        results
     }
 
     fn compose_key(&mut self, key: KeyEvent, wake: &Sender<()>) {
@@ -1669,7 +1683,7 @@ impl App {
         if let Some(c) = &self.compose {
             draw_compose(f, area, c, t);
         }
-        if let Some(popup) = &self.master {
+        if let Some(popup) = self.master.as_ref().filter(|m| m.shown) {
             let agents = self
                 .snapshot
                 .as_ref()

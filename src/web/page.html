@@ -593,7 +593,14 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
 .choice.sel { border-color: rgba(226, 122, 169, .5); }
 .choice.sel b { color: var(--accent); }
 
-/* The master: one request at a time, its answer, and the prompts it proposes */
+/* The master: a chat, each answer with the prompts it proposes */
+.pbtns { flex: none; display: flex; gap: 8px; }
+.mrule { height: 1px; margin: 24px 0; background: var(--hair); }
+.mpast .mstep { cursor: default; }
+.mpast .mstep .st { display: flex; gap: 8px; margin-top: 8px; font-size: 12px; line-height: 16px; color: var(--text2); }
+.mpast .mstep .st .ic { flex: none; width: 14px; height: 14px; }
+.mpast .mstep .st.ok .ic { color: var(--working); }
+.mpast .mstep .st.bad .ic { color: var(--failed); }
 .mintro { margin: 0; font-size: 14px; line-height: 20px; color: var(--text2); }
 .mintro + .mintro { margin-top: 12px; }
 .mintro q { color: var(--text); }
@@ -686,7 +693,10 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
       <h2 id="m-title">Master</h2>
       <div class="sub"><span>Sees every agent, hands out work. Nothing is sent until you choose.</span></div>
     </div>
-    <button type="button" id="mclose" class="x" aria-label="Close" data-icon="x"></button>
+    <div class="pbtns">
+      <button type="button" id="mnew" class="x" title="New chat" aria-label="New chat" data-icon="pencil"></button>
+      <button type="button" id="mclose" class="x" aria-label="Close" data-icon="x"></button>
+    </div>
   </div>
   <div id="mbody" class="pbody"></div>
   <form id="mcomposer" class="composer">
@@ -2464,16 +2474,18 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
 
   // ---- The master ----
 
-  // One request at a time: what was asked, the master's answer once it has one, which of the
-  // prompts it proposes are chosen, and what became of those that were sent.
-  const M = {open: false, id: 0, job: null, t0: 0, timer: 0, asking: false, sending: false, chosen: new Set(), note: "", noteKind: null};
+  // A chat, kept by the server (the dashboard carries on the same one): its turns so far,
+  // the request on its way, and for the last answer, which of the prompts it proposes are
+  // chosen and what became of those that were sent.
+  const M = {open: false, id: 0, job: null, turns: [], t0: 0, timer: 0, asking: false, sending: false, chosen: new Set(), note: "", noteKind: null};
 
   function openMaster() {
     M.open = true;
     $("mpanel").classList.add("show");
     $("scrim").classList.add("show");
     document.body.classList.add("locked");
-    renderMaster();
+    renderMaster(true);
+    loadChat(true);
     if (M.job && M.job.state === "thinking") pollJob();
     // A phone would put its keyboard up over the answer.
     if (window.matchMedia && matchMedia("(hover: hover)").matches) setTimeout(() => $("mprompt").focus(), 60);
@@ -2491,6 +2503,46 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     }
   }
 
+  // The chat as the server has it; and the request it is on, when the page didn't know.
+  async function loadChat(toEnd) {
+    try {
+      const r = await api("/api/master");
+      if (r.status === 401) { expire(); return; }
+      const j = await r.json().catch(() => null);
+      if (!r.ok || !j) return;
+      M.turns = j.turns || [];
+      if (j.thinking && !(M.job && M.job.state === "thinking" && M.id === j.thinking)) {
+        M.id = j.thinking;
+        M.job = {state: "thinking", request: ""};
+        M.t0 = nowS();
+        pollJob();
+      }
+      renderMaster(toEnd);
+    } catch (e) { /* the chat shows what it had */ }
+  }
+
+  async function newChat() {
+    if (M.asking || M.sending) return;
+    try {
+      const r = await api("/api/master/new", {});
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 401) { expire(); return; }
+      if (r.ok) {
+        M.turns = j.turns || [];
+        // A request still on its way lands in the old chat, if anywhere.
+        if (!(M.job && M.job.state === "thinking")) { M.job = null; M.id = 0; }
+        M.chosen = new Set();
+        mnote(null);
+        renderMaster(true);
+        $("mprompt").focus();
+      } else {
+        mnote(j.error ? cap(j.error) : "Couldn't start a new chat (HTTP " + r.status + ")", "err");
+      }
+    } catch (e) {
+      mnote("Couldn't reach the server", "err");
+    }
+  }
+
   function mnote(text, kind) {
     M.note = text || "";
     M.noteKind = text ? kind : null;
@@ -2504,34 +2556,46 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
   function mcomposer() {
     const thinking = !!(M.job && M.job.state === "thinking");
     const ta = $("mprompt");
-    ta.placeholder = thinking ? "The master is on it\u2026" : "Ask, or give work to hand out";
+    ta.placeholder = thinking ? "The master is on it\u2026" : M.turns.length ? "Follow up, or ask something else" : "Ask, or give work to hand out";
     $("msend").disabled = thinking || M.asking || expired || !ta.value.trim();
   }
 
-  function renderMaster() {
-    const box = $("mbody");
-    const top = box.scrollTop;
-    box.textContent = "";
-    mcomposer();
-    const j = M.job;
-    if (!j) {
-      box.append(
-        h("p", {class: "mintro"}, "Ask about the agents, like ", h("q", {text: "which one is stuck?"}), ", or give work to hand out, like ",
-          h("q", {text: "run the tests in web-app"}), "."),
-        h("p", {class: "mintro"}, "It reads what agent-boards sees of each agent and the folders they worked in, then answers. " +
-          "When there is work to do, it proposes a prompt for the agent that should do it, or a new agent in a folder: nothing goes until you choose."));
-      return;
+  const youSaid = (text, secs) => h("div", {class: "mturn"},
+    h("div", {class: "who", text: secs != null && secs >= 60 ? "You \u00b7 " + ago(nowS() - secs) + " ago" : "You"}),
+    h("div", {class: "mtext", text: text || ""}));
+
+  // An earlier turn: what was asked and answered, and what became of what it proposed.
+  function pastTurn(t) {
+    const turn = h("div", {class: "mturn mpast"}, h("div", {class: "who", text: "Master"}));
+    const answer = h("div", {class: "mtext"});
+    linkify(answer, t.answer || "");
+    turn.append(answer);
+    if ((t.proposed || []).length) {
+      const list = h("div", {class: "list msteps"});
+      for (const p of t.proposed) {
+        const st = p.sent ? (p.sent.ok ? ["ok", "check", cap(p.sent.text)] : ["bad", "x", cap(p.sent.text)]) : ["", "clock", "Not sent"];
+        list.append(h("div", {class: "mstep off"},
+          h("div", {class: "mc"},
+            h("div", {class: "to", text: "To " + p.to}),
+            h("div", {class: "pr", text: p.prompt}),
+            h("div", {class: "st " + st[0]}, icon(st[1]), h("span", {text: st[2]})))));
+      }
+      turn.append(list);
     }
-    box.append(h("div", {class: "mturn"}, h("div", {class: "who", text: "You"}), h("div", {class: "mtext", text: j.request || ""})));
+    return [youSaid(t.request, t.secs), turn];
+  }
+
+  // The request on its way, or the last answer, with its prompts to choose from.
+  function liveTurn(j) {
     const turn = h("div", {class: "mturn"}, h("div", {class: "who", text: "Master"}));
-    box.append(turn);
+    const out = [youSaid(j.request), turn];
     if (j.state === "thinking") {
       turn.append(h("div", {class: "mthink"}, h("i", {class: "spinner"}), h("span", null, "Thinking \u00b7 ", since(M.t0))));
-      return;
+      return out;
     }
     if (j.state === "failed") {
       turn.append(h("div", {class: "mtext err", text: cap(j.error || "It couldn't answer")}));
-      return;
+      return out;
     }
     const answer = h("div", {class: "mtext"});
     linkify(answer, j.answer || "");
@@ -2568,7 +2632,37 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
         turn.append(h("div", {class: "mgo"}, go));
       }
     }
-    box.scrollTop = top;
+    return out;
+  }
+
+  function renderMaster(toEnd) {
+    const box = $("mbody");
+    const top = box.scrollTop;
+    const atEnd = box.scrollHeight - top - box.clientHeight < 32;
+    box.textContent = "";
+    mcomposer();
+    const j = M.job;
+    if (!M.turns.length && !j) {
+      box.append(
+        h("p", {class: "mintro"}, "Ask about the agents, like ", h("q", {text: "which one is stuck?"}), ", or give work to hand out, like ",
+          h("q", {text: "run the tests in web-app"}), ", then follow up on what it says."),
+        h("p", {class: "mintro"}, "It reads what agent-boards sees of each agent and the folders they worked in, then answers. " +
+          "When there is work to do, it proposes a prompt for the agent that should do it, or a new agent in a folder: nothing goes until you choose."),
+        h("p", {class: "mintro"}, "The chat carries on, here and in the dashboard, until you start a new one with the pencil."));
+      return;
+    }
+    // The last answer shows with its choices while they can still go; its turn is in the chat.
+    const live = j && j.turn && M.turns.length && M.turns[M.turns.length - 1].id === j.turn ? j.turn : null;
+    M.turns.forEach((t, i) => {
+      if (i) box.append(h("div", {class: "mrule"}));
+      box.append(...(t.id === live ? liveTurn(j) : pastTurn(t)));
+    });
+    // A request on its way, or one that got no answer, isn't in the chat (yet).
+    if (j && !(j.turn && M.turns.some((t) => t.id === j.turn))) {
+      if (M.turns.length) box.append(h("div", {class: "mrule"}));
+      box.append(...liveTurn(j));
+    }
+    box.scrollTop = toEnd || atEnd ? box.scrollHeight : top;
   }
 
   async function ask() {
@@ -2589,7 +2683,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
         M.t0 = nowS();
         M.chosen = new Set();
         mnote(null);
-        renderMaster();
+        renderMaster(true);
         clearTimeout(M.timer);
         M.timer = setTimeout(pollJob, 1500);
       } else {
@@ -2618,7 +2712,8 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
         M.t0 = nowS() - (j.secs || 0);
         // Every prompt that can go is chosen, to begin with.
         if (was !== "done" && j.state === "done") M.chosen = new Set((j.steps || []).map((s, i) => (s.blocked ? -1 : i)).filter((i) => i >= 0));
-        renderMaster();
+        renderMaster(was !== j.state);
+        if (was === "thinking" && j.state !== "thinking") loadChat(true);
       } else if (r.status === 404) {
         M.job = {state: "failed", request: M.job ? M.job.request : "", error: "The server no longer has this request (it may have restarted): ask again"};
         renderMaster();
@@ -2644,6 +2739,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
         const bad = M.job.sent.filter((x) => !x.ok).length;
         mnote(bad ? plural(bad, "prompt", "prompts") + " couldn't be sent" : "Sent", bad ? "err" : "ok");
         setTimeout(poll, 500);
+        loadChat();
       } else {
         mnote(j.error ? cap(j.error) : "Couldn't send (HTTP " + r.status + ")", "err");
       }
@@ -2686,6 +2782,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && (P.pid != null || M.open)) close(); });
     $("masterbtn").addEventListener("click", () => { if (!M.open) location.hash = "#master"; });
     $("mclose").addEventListener("click", close);
+    $("mnew").addEventListener("click", newChat);
     const mta = $("mprompt");
     mta.addEventListener("input", () => { mautosize(); mcomposer(); });
     mta.addEventListener("keydown", (e) => {

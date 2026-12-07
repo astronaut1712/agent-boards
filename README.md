@@ -607,8 +607,9 @@ It refuses agents that aren't waiting on a prompt (`--force` overrides this).
 
 ## Asking the master
 
-`m` in the dashboard, or `agent-boards ask`, asks one question about all the agents, or
-gives work to whichever agent should do it, in your own words:
+`m` in the dashboard opens a chat with the master: ask about all the agents at once, or give
+work to whichever agent should do it, in your own words, and follow up on what it says.
+`agent-boards ask` asks one question on its own, outside the chat:
 
 ```sh
 agent-boards ask "which agents are free, and what is each doing?"
@@ -624,12 +625,19 @@ short and with credential-looking values masked) and the folders agents worked i
 master answers, and for work it proposes a prompt for the agent in the folder the work is
 about, or a new agent there when none is running. It takes a few seconds.
 
-Nothing is sent until you say so. In the dashboard, `m` opens a popup over the board: type the
-request and press `enter`; the answer and the proposed prompts show in the same popup, each
-with a checkbox (`space` leaves one out, `enter` sends them, `tab` asks something else, `esc`
-closes). `ask` asks before sending (`--yes` skips that). A prompt for an agent that is
-working or waiting on its own prompt isn't sent. A new agent opens in a new tab and gets its
-prompt once it is up.
+Nothing is sent until you say so. In the dashboard, `m` opens the chat over the board: type
+the request and press `enter`. The answer and the prompts it proposes show in the chat, each
+with a checkbox: `↑`/`↓` choose one, `space` leaves it out, and `enter` with nothing typed
+sends them. To follow up, just type: each request goes with the chat before it (its last 12
+turns, and which prompts were sent), so "and the other one?" or "give that to codex instead"
+work. `esc` hides the chat and `m` brings it back as it was, a request still on its way too
+(the footer says when its answer comes). The chat carries on after a restart, and the web
+view carries on the same one, until `ctrl-n` starts a new chat. It is kept in
+`~/.config/agent-boards/master-chat.json`, readable by you only.
+
+`ask` asks before sending (`--yes` skips that). A prompt for an agent that is working or
+waiting on its own prompt isn't sent. A new agent opens in a new tab and gets its prompt once
+it is up.
 
 The settings live in `~/.config/agent-boards/master.json`, both optional:
 
@@ -935,10 +943,11 @@ In any of them:
   prompt the agent shows is still the one the page showed
 - **name it** with `--send`: the pencil next to its name (see
   [Naming an agent](#naming-an-agent))
-- **ask the master** with `--send`: the button at the top opens a page to type a request
-  in, as `m` does on the dashboard. The answer comes back on the page (the master takes a
-  while; the page waits for it), with the prompts it proposes, each with a checkbox; nothing
-  is sent until you tap Send. It needs Claude Code or Codex installed, as the master does
+- **ask the master** with `--send`: the button at the top opens the master's chat, the same
+  one as `m` on the dashboard. The answer comes back on the page (the master takes a while;
+  the page waits for it), with the prompts it proposes, each with a checkbox; nothing is sent
+  until you tap Send. Type again to follow up; the pencil starts a new chat. It needs Claude
+  Code or Codex installed, as the master does
 
 ```sh
 agent-boards serve                 # on the local network, port 8787
@@ -1122,7 +1131,8 @@ never taken for the main session of its parent's process.
 Watching is read-only: agent-boards reads the process list and the agents' session files,
 and changes neither. The only files it writes are its record of the Jira tickets it handed
 out (`~/.config/agent-boards/assignments.json`), the names you give agents
-(`~/.config/agent-boards/names.json`), the guard's settings when you run
+(`~/.config/agent-boards/names.json`), the chat with the master
+(`~/.config/agent-boards/master-chat.json`), the guard's settings when you run
 `agent-boards guard init`, and the socket of an `agent-boards run` while its agent runs. It
 types into an agent's terminal only when you
 ask it to (a prompt, an answer to a prompt, a ticket you hand over, a prompt from the master
@@ -1133,7 +1143,7 @@ Commands, prompts and replies shown on screen have credential-looking values mas
 and so do the commands in what the guard reports. `list --json` prints prompts and replies
 unmasked. Nothing about your agents leaves the
 machine unless you ask the master, which sends its provider a short, masked summary of each
-(see [Asking the master](#asking-the-master)).
+and the chat so far (see [Asking the master](#asking-the-master)).
 
 Jira is only read, never changed. agent-boards keeps no Jira token of its own: the MCP login
 stays with mcp-remote, and the REST API token comes from the environment or the Keychain and

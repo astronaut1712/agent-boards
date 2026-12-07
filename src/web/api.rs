@@ -16,7 +16,7 @@ use crate::ansi;
 use crate::answer;
 use crate::collector::Snapshot;
 use crate::guard::{Check, Level};
-use crate::master::{Plan, Target};
+use crate::master::{Chat, Plan, Target};
 use crate::model::{Agent, AgentKind, Status, SubAgent};
 use crate::output::{self, StreamAgent};
 use crate::sprites;
@@ -204,7 +204,7 @@ pub fn job(
     id: u64,
     request: &str,
     took: std::time::Duration,
-    result: Option<Result<&Plan, &String>>,
+    result: Option<(Result<&Plan, &String>, Option<u64>)>,
     sent: Option<&[Sent]>,
 ) -> String {
     #[derive(Serialize)]
@@ -215,7 +215,8 @@ pub fn job(
         prompt: String,
         blocked: Option<String>,
     }
-    let (state, answer, steps, error) = match result {
+    let turn = result.as_ref().and_then(|(_, turn)| *turn);
+    let (state, answer, steps, error) = match result.map(|(r, _)| r) {
         None => ("thinking", None, Vec::new(), None),
         Some(Ok(plan)) => (
             "done",
@@ -242,7 +243,43 @@ pub fn job(
         "steps": steps,
         "error": error,
         "sent": sent,
+        // Its turn in the chat, once it is there.
+        "turn": turn.map(|t| t.to_string()),
     }))
+}
+
+/// `/api/master`: the chat with the master, masked, and the request it is on, if any.
+pub fn chat(chat: &Chat, thinking: Option<u64>) -> String {
+    let now = chrono::Utc::now();
+    let turns: Vec<serde_json::Value> = chat
+        .turns
+        .iter()
+        .map(|t| {
+            let proposed: Vec<serde_json::Value> = t
+                .proposed
+                .iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "to": p.to,
+                        "prompt": masked(&p.prompt),
+                        "sent": p.sent.as_ref().map(|d| serde_json::json!({
+                            "ok": d.ok,
+                            "text": util::one_line(&masked(&d.text), 300),
+                        })),
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                // In a string: a JavaScript number can't hold every id.
+                "id": t.id.to_string(),
+                "secs": (now - t.at).num_seconds().max(0),
+                "request": masked(&t.request),
+                "answer": masked(&t.answer),
+                "proposed": proposed,
+            })
+        })
+        .collect();
+    json(&serde_json::json!({ "turns": turns, "thinking": thinking }))
 }
 
 /// What became of the master's prompts that were sent.
