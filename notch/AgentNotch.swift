@@ -1411,18 +1411,22 @@ struct Sky: View {
     }
 
     private func drift(_ d: Theme.Drift, in ctx: GraphicsContext, area: CGRect, t: Double) {
-        let span = area.height + 24
+        // All in Double: mixing in CGFloat leaves some compilers two `sin`s to choose from.
+        let (minX, minY) = (Double(area.minX), Double(area.minY))
+        let (width, height) = (Double(area.width), Double(area.height))
+        let span = height + 24
         // Each glyph in each color is laid out once a frame, however many show it.
         var laid: [Int: GraphicsContext.ResolvedText] = [:]
         for i in 0..<d.count {
             // Its own column, pace, start, glyph, color and size, the same every frame.
             let h = Sky.hash(UInt64(i) &* 7919 &+ 104_729)
-            let column = area.minX + (Double(i) + Double(h % 1000) / 1000) / Double(d.count) * area.width
+            let column = minX + (Double(i) + Double(h % 1000) / 1000) / Double(d.count) * width
             let pace = 0.6 + Double((h >> 10) % 80) / 100
             let phase = Double((h >> 20) % 1000) / 1000 * span
             let travelled = (phase + t * abs(d.speed) * pace).truncatingRemainder(dividingBy: span)
             let down = d.speed >= 0 ? travelled - 12 : span - 12 - travelled
-            let x = column + sin(t * 0.9 + phase) * d.sway
+            let sway: Double = sin(t * 0.9 + phase) * d.sway
+            let x = column + sway
             let g = Int((h >> 30) % UInt64(d.glyphs.count))
             let c = Int((h >> 40) % UInt64(d.colors.count))
             let key = g * d.colors.count + c
@@ -1434,13 +1438,13 @@ struct Sky: View {
                 laid[key] = text
             }
             // Fainter toward the edge they leave by.
-            let through = max(0, min(1, down / area.height))
+            let through = max(0, min(1, down / height))
             let fade = d.speed >= 0 ? through : 1 - through
             var one = ctx
             one.opacity = 0.42 * (1 - fade * 0.6)
-            one.translateBy(x: x, y: area.minY + down)
+            one.translateBy(x: CGFloat(x), y: CGFloat(minY + down))
             let scale = 0.8 + Double((h >> 50) % 50) / 100
-            one.scaleBy(x: scale, y: scale)
+            one.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
             one.draw(text, at: .zero)
         }
     }
@@ -1449,16 +1453,16 @@ struct Sky: View {
     /// own pace.
     private func lights(in ctx: GraphicsContext, size: CGSize, t: Double) {
         let (colors, lanterns) = theme.lights
-        let inset = Metrics.shoulder + 24
-        let across = size.width - 2 * inset
+        let inset = Double(Metrics.shoulder) + 24
+        let across = Double(size.width) - 2 * inset
         guard !colors.isEmpty, across > 0 else { return }
-        let y = size.height - 7
+        let y = Double(size.height) - 7
         let n = max(2, Int(across / 18))
         let step = across / Double(n - 1)
         for i in 0..<n {
             let x = inset + Double(i) * step
             let period = 1.6 + Double(i % 5) * 0.3
-            let twinkle = 0.5 + 0.5 * sin(2 * .pi * t / period + Double(i) * 0.77)
+            let twinkle: Double = 0.5 + 0.5 * sin(2 * Double.pi * t / period + Double(i) * 0.77)
             let color = colors[i % colors.count]
             let glow = CGRect(x: x - 5, y: y - 5, width: 10, height: 10)
             ctx.fill(Path(ellipseIn: glow), with: .color(color.opacity(0.2 * twinkle)))
