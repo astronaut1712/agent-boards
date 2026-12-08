@@ -234,8 +234,8 @@ name, `w` serves the web view and shows its QR code, `n` starts a new agent, `t`
 `v` (or `tab`) goes to the next layout (board, lanes, office, graph, timeline, table) and `V`
 (or `shift-tab`) to the one before, `1` to `6` pick one (the dashboard opens in the one it was
 left in), `enter` toggles the details pane, `s` cycles the sort, `f` cycles the agent filter,
-`a` switches the mascots and `A` goes back (see [Board](#board)), `r` refreshes now, `q`
-quits. The Jira view has keys of its own, listed in its footer (see
+`a` switches the mascots and `A` goes back, `c` the theme and `C` back (see [Board](#board)),
+`r` refreshes now, `q` quits. The Jira view has keys of its own, listed in its footer (see
 [Jira](#jira-suggesting-and-assigning-tickets)).
 
 The mouse works too: click an agent in any layout (a card, a tile in its lane, a desk, a row
@@ -289,6 +289,16 @@ and the dashboard remembers the choice for next time.
 - **garden**: a sunflower, a cactus, a mushroom, a tulip, a dandelion and a sprout in a pot
 - **bots**, **blobs**, **dinos**, **penguins**, **frogs** and **ghosts**: one design, in each
   agent's color
+
+`c` switches the theme and `C` goes back, remembered for next time too. A theme recolors the
+backgrounds, borders, text and accents; the statuses and the agents keep their colors, since
+they mean something, and so does a zoomed tab, which shows the agent's own.
+
+- **default**: the dashboard's own look
+- **xmas**: pine green, snow falling through the empty space, lights along the header
+- **tết**: lacquer red and gold, apricot and peach blossoms falling, lanterns along the header
+- **sakura**: plum and pink, petals drifting down
+- **ocean**: navy and cyan, bubbles rising
 
 Under the cards, an overview fills the screen down to the details pane, which sits right
 above the footer:

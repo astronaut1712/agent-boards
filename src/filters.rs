@@ -117,7 +117,7 @@ impl Editor {
             width,
             height,
         );
-        let accent = theme::GRADIENT[1];
+        let accent = theme::accents()[1];
         let bg = theme::CARD_SELECTED;
         let dim = Style::new().fg(theme::DIM.c()).bg(bg.c());
         let text = Style::new().fg(theme::TEXT.c()).bg(bg.c());

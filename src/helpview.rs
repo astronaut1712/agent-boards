@@ -63,6 +63,7 @@ fn sections(first: Context) -> Vec<Section> {
                 Key("s", "sort"),
                 Key("f", "only one kind of agent"),
                 Key("a A", "the next mascots, or back"),
+                Key("c C", "the next theme, or back"),
                 Key("r", "read everything again now"),
                 Key("h ?", "these keys"),
                 Key("q esc", "quit"),
@@ -175,7 +176,7 @@ fn sections(first: Context) -> Vec<Section> {
                     "timeline: since it started, and in its status",
                 ),
                 Mark(
-                    vec![("◉ web", theme::GRADIENT[0])],
+                    vec![("◉ web", theme::accents()[0])],
                     "in the header: the web view is up",
                 ),
             ],
@@ -234,7 +235,7 @@ impl Help {
 
     pub fn draw(&mut self, buf: &mut Buffer, screen: Rect) {
         let bg = theme::CARD_SELECTED;
-        let accent = theme::GRADIENT[0];
+        let accent = theme::accents()[0];
         let on = |c: Rgb| Style::new().fg(c.c()).bg(bg.c());
         let all = sections(self.first);
 
@@ -407,7 +408,7 @@ impl Help {
             lines.push((
                 s.title.to_owned(),
                 Style::new()
-                    .fg(theme::GRADIENT[0].c())
+                    .fg(theme::accents()[0].c())
                     .bg(bg.c())
                     .add_modifier(Modifier::BOLD),
             ));

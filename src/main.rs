@@ -31,6 +31,7 @@ mod run;
 mod send;
 mod sprites;
 mod theme;
+mod themes;
 mod tickets;
 mod timeline;
 mod tui;

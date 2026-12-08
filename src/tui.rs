@@ -42,7 +42,7 @@ use crate::tickets;
 use crate::usage::Usage;
 use crate::util;
 use crate::view::{self, Sort};
-use crate::{guardview, lanes, master, masterview, office, timeline, update, webview};
+use crate::{guardview, lanes, master, masterview, office, themes, timeline, update, webview};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPARK: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -68,6 +68,7 @@ const TOAST: StdDuration = StdDuration::from_secs(5);
 #[serde(default)]
 struct Remembered {
     mascots: sprites::Set,
+    theme: themes::Theme,
     /// The layout it was left in, by its label; one this version doesn't know is ignored.
     #[serde(skip_serializing_if = "Option::is_none")]
     layout: Option<String>,
@@ -100,6 +101,7 @@ pub fn run(opts: Options, interval: StdDuration, sort: Sort) -> Result<()> {
     theme::init();
     let remembered = Remembered::load();
     sprites::use_set(remembered.mascots);
+    themes::use_theme(remembered.theme);
     let (snap_tx, snap_rx) = mpsc::channel::<Snapshot>();
     let (wake_tx, wake_rx) = mpsc::channel::<()>();
     let worker_opts = opts.clone();
@@ -654,6 +656,8 @@ impl App {
                 }
                 KeyCode::Char('a') => self.step_mascots(1),
                 KeyCode::Char('A') => self.step_mascots(-1),
+                KeyCode::Char('c') => self.step_theme(1),
+                KeyCode::Char('C') => self.step_theme(-1),
                 _ => {}
             }
         }
@@ -683,6 +687,21 @@ impl App {
             Ok(()) => self.notify(format!("mascots: {}", set.label()), false),
             Err(e) => self.notify(
                 format!("mascots: {}, but couldn't remember it: {e:#}", set.label()),
+                true,
+            ),
+        }
+    }
+
+    /// `c` (`C`): draws the dashboard in the next (previous) theme, and remembers it.
+    fn step_theme(&mut self, delta: isize) {
+        let theme = themes::current().step(delta);
+        themes::use_theme(theme);
+        let mut remembered = Remembered::load();
+        remembered.theme = theme;
+        match remembered.save() {
+            Ok(()) => self.notify(format!("theme: {}", theme.label()), false),
+            Err(e) => self.notify(
+                format!("theme: {}, but couldn't remember it: {e:#}", theme.label()),
                 true,
             ),
         }
@@ -1695,6 +1714,9 @@ impl App {
             }
         }
         self.draw_footer(f, footer);
+        // What the theme has drift through the empty space, behind what is on top of it.
+        themes::decorate(f.buffer_mut(), header, &[body, middle], t);
+        let mut keep = None;
         if let Some(p) = &mut self.preview {
             p.tick();
             let pid = p.pid;
@@ -1713,6 +1735,8 @@ impl App {
             // It covers the details pane, whose links can't be clicked then.
             p.draw(f.buffer_mut(), zoom, agent, docked == 0, t);
             self.links.clear();
+            // The agent's own colors stay as its tab has them.
+            keep = Some(zoom.inner(Margin::new(1, 1)));
         }
         if let Some(c) = &self.compose {
             draw_compose(f, area, c, t);
@@ -1745,7 +1769,7 @@ impl App {
         if let Some(h) = &mut self.help {
             h.draw(f.buffer_mut(), area);
         }
-        theme::finish_frame(f.buffer_mut());
+        theme::finish_frame(f.buffer_mut(), keep);
     }
 
     fn fx(&self, pid: u32, index: usize) -> Fx {
@@ -2860,6 +2884,8 @@ impl App {
             text(&format!("filter: {filter}")),
             key("a"),
             text(&format!("mascots: {}", sprites::set().label())),
+            key("c"),
+            text(&format!("theme: {}", themes::current().label())),
             key("r"),
             text("refresh"),
         ];

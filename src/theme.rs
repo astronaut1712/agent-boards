@@ -51,8 +51,11 @@ pub const WHITE: Rgb = Rgb(255, 255, 255);
 pub const INK: Rgb = Rgb(10, 12, 18);
 pub const BRANCH: Rgb = Rgb(103, 232, 249);
 
-/// Title gradient: teal → violet → pink.
-pub const GRADIENT: [Rgb; 3] = [Rgb(45, 212, 191), Rgb(167, 139, 250), Rgb(244, 114, 182)];
+/// The accents for titles and highlights, from the theme in use (by default teal → violet →
+/// pink).
+pub fn accents() -> [Rgb; 3] {
+    crate::themes::accents()
+}
 
 pub fn status(s: Status) -> Rgb {
     match s {
@@ -83,11 +86,12 @@ pub fn agent(k: AgentKind) -> Rgb {
     }
 }
 
-/// Color along `GRADIENT` for `t` in 0..=1.
+/// Color along the accents for `t` in 0..=1.
 pub fn gradient(t: f32) -> Rgb {
-    let t = t.clamp(0.0, 1.0) * (GRADIENT.len() - 1) as f32;
-    let i = (t.floor() as usize).min(GRADIENT.len() - 2);
-    GRADIENT[i].mix(GRADIENT[i + 1], t - i as f32)
+    let stops = accents();
+    let t = t.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
+    let i = (t.floor() as usize).min(stops.len() - 2);
+    stops[i].mix(stops[i + 1], t - i as f32)
 }
 
 /// 0..1 sine wave with the given period in seconds.
@@ -128,8 +132,21 @@ pub fn init() {
     TRUECOLOR.store(truecolor, Ordering::Relaxed);
 }
 
-/// Last step of every frame: map RGB to the 256-color palette when needed.
-pub fn finish_frame(buf: &mut Buffer) {
+/// Last step of every frame: the theme's colors (except in `keep`, a zoomed tab showing an
+/// agent's own colors), then RGB mapped to the 256-color palette when needed.
+pub fn finish_frame(buf: &mut Buffer, keep: Option<Rect>) {
+    let area = buf.area;
+    let width = usize::from(area.width.max(1));
+    if crate::themes::current() != crate::themes::Theme::Default {
+        for (i, cell) in buf.content.iter_mut().enumerate() {
+            let (x, y) = (area.x + (i % width) as u16, area.y + (i / width) as u16);
+            if keep.is_some_and(|k| k.contains((x, y).into())) {
+                continue;
+            }
+            cell.fg = crate::themes::recolor(cell.fg);
+            cell.bg = crate::themes::recolor(cell.bg);
+        }
+    }
     if TRUECOLOR.load(Ordering::Relaxed) {
         return;
     }

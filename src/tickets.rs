@@ -62,7 +62,7 @@ fn priority_color(p: Option<&str>) -> Rgb {
 }
 
 pub fn draw(buf: &mut Buffer, area: Rect, d: &Dispatcher, v: &View, t: f64) {
-    let accent = theme::GRADIENT[1];
+    let accent = theme::accents()[1];
     let ago = d
         .fetched
         .map(|at| format!("checked {} ago", util::fmt_duration(Utc::now() - at)))

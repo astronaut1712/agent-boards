@@ -481,7 +481,7 @@ impl Popup {
         }
         let room = usize::from(width.saturating_sub(6));
         let bg = theme::CARD_SELECTED;
-        let accent = theme::GRADIENT[0];
+        let accent = theme::accents()[0];
         let text = Style::new().fg(theme::TEXT.c()).bg(bg.c());
         let dim = Style::new().fg(theme::DIM.c()).bg(bg.c());
         let muted = Style::new().fg(theme::MUTED.c()).bg(bg.c());
