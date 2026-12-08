@@ -304,6 +304,15 @@ above the footer:
 
 Clicking a lane, a feed line or a waiting agent selects that agent.
 
+The details pane (`enter` shows or hides it) has the selected agent in sections, with its
+status, name, agent and how long it has been at it along the top. On the left, **now** says
+what it is on (or what it waits for) and what the guard flagged last; **conversation** has the
+session's title, the last prompt and the last reply over as many lines as there is room for;
+**sub-agents** lists the helpers at work. On the right, **workspace** has the folder, branch
+and session; **model** the model, its permission mode and how full the context is;
+**process** its CPU over time, each bar in the color of the status it had then, its
+processes and its command. Under 100 columns it is one list.
+
 ### Lanes
 
 A lane for each status, like a kanban board, with the agents that need you on the left:
@@ -683,8 +692,8 @@ Where it shows:
 
 - the header counts the findings (`▲ 3 guard`), red when one of them is an alert; each card
   has `▲ N` in its bottom border, and the table puts `▲N` before the activity
-- the details pane has a `guard` row with the latest finding, and its `model` row shows the
-  session's permission mode (`mode auto`, `mode danger-full-access · on-request`)
+- the details pane shows the latest finding under **now**, and the session's permission mode
+  next to the model (`auto`, `danger-full-access · on-request`)
 - a new finding shows in the footer for a few seconds; when the dashboard starts, a line
   says how many the agents' recent work already has
 - `!` lists them all, newest first, with the command, file or tool; `enter` selects the

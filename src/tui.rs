@@ -47,6 +47,8 @@ use crate::{guardview, lanes, master, masterview, office, timeline, update, webv
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPARK: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 const DETAILS_HEIGHT: u16 = 12;
+/// From this width on, the details pane has two columns.
+const DETAILS_COLUMNS: u16 = 100;
 /// Sub-agents listed in the details pane before "+N more".
 const DETAILS_SUBAGENTS: usize = 4;
 /// Redraw interval; animations are driven by wall-clock time, so this only sets smoothness.
@@ -2070,10 +2072,417 @@ impl App {
     }
 
     /// Draws the selected agent's details, and gives where the web links in them are.
+    /// The selected agent's details: in two columns where there is room, else as a list.
     fn draw_details(&self, f: &mut Frame, area: Rect) -> Vec<(Rect, String)> {
         let Some(a) = self.selected() else {
             return Vec::new();
         };
+        if area.width >= DETAILS_COLUMNS {
+            return self.draw_details_columns(f, area, a);
+        }
+        self.draw_details_list(f, area, a)
+    }
+
+    /// The details pane in two columns, each in sections under a heading: what the agent is
+    /// doing and what was said last on the left; where it works, its model and its processes
+    /// on the right.
+    fn draw_details_columns(&self, f: &mut Frame, area: Rect, a: &Agent) -> Vec<(Rect, String)> {
+        let now = Utc::now();
+        let s = a.session.as_ref();
+        let sc = theme::status(a.status);
+        let ac = theme::agent(a.kind);
+        let fg = |c: Rgb| Style::new().fg(c.c());
+
+        // Its status, name and agent along the top; its pid and how long it has run, right.
+        let version = s
+            .and_then(|s| s.version.as_deref())
+            .map(|v| format!(" {v}"))
+            .unwrap_or_default();
+        let (agent, host) = match &a.editor {
+            Some(e) => (
+                a.kind.display_name().trim_end_matches(" CLI"),
+                format!(" in {}", e.name),
+            ),
+            None => (a.kind.display_name(), String::new()),
+        };
+        let mut title = vec![
+            Span::raw(" "),
+            Span::styled(
+                format!(
+                    " {} {} ",
+                    a.status.symbol(),
+                    a.status.label().to_uppercase()
+                ),
+                Style::new()
+                    .fg(theme::INK.c())
+                    .bg(sc.c())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {} ", a.name()),
+                fg(theme::TEXT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("· {agent}{version}{host} "),
+                fg(ac).add_modifier(Modifier::BOLD),
+            ),
+        ];
+        if let Some(since) = s.and_then(|s| s.turn_since) {
+            title.push(Span::styled(
+                format!(
+                    "· {} for {} ",
+                    a.status.label(),
+                    util::fmt_duration(now - since)
+                ),
+                fg(theme::DIM),
+            ));
+        }
+        let up = format!(
+            " pid {} · up {} ",
+            a.pid,
+            util::fmt_duration(now - a.started_at)
+        );
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .title(Line::from(title))
+            .title_top(Line::styled(up, fg(theme::DIM)).right_aligned())
+            .border_style(fg(theme::BORDER.mix(ac, 0.4)));
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+
+        let side = (inner.width * 2 / 5).clamp(40, 64);
+        let [left, _, right] = Layout::horizontal([
+            Constraint::Min(30),
+            Constraint::Length(3),
+            Constraint::Length(side),
+        ])
+        .areas(inner);
+        let left = Rect {
+            x: left.x + 1,
+            width: left.width.saturating_sub(1),
+            ..left
+        };
+        // A rule between the two.
+        let x = left.right() + 1;
+        for y in inner.top()..inner.bottom() {
+            f.buffer_mut()[(x, y)]
+                .set_char('│')
+                .set_fg(rule_color(ac).c());
+        }
+        let story = self.details_story(a, left);
+        let facts = self.details_facts(a, right);
+        let known = known_urls(a);
+        let mut links = line_links(&story, left, &known);
+        links.extend(line_links(&facts, right, &known));
+        f.render_widget(Paragraph::new(story), left);
+        f.render_widget(Paragraph::new(facts), right);
+        for (rect, _) in &links {
+            preview::underline(f.buffer_mut(), *rect);
+        }
+        links
+    }
+
+    /// The left of the details pane: what it is on and what the guard flagged, the
+    /// conversation's title with the last prompt and reply, and the sub-agents at work.
+    fn details_story(&self, a: &Agent, area: Rect) -> Vec<Line<'static>> {
+        let now = Utc::now();
+        let width = usize::from(area.width);
+        let s = a.session.as_ref();
+        let sc = theme::status(a.status);
+        let fg = |c: Rgb| Style::new().fg(c.c());
+        let mut lines = vec![heading("NOW", area.width, theme::agent(a.kind))];
+        // What it is on, or waits for; the title has a line of its own below.
+        let told = a
+            .detail
+            .as_deref()
+            .map(|d| util::one_line(d, 400))
+            .filter(|d| !d.is_empty());
+        let busy =
+            Some(view::activity_cell(a)).filter(|t| !t.is_empty() && Some(t.as_str()) != a.title());
+        let doing = match a.status {
+            Status::Working => busy.or(told).unwrap_or_else(|| "working".into()),
+            Status::Input => told.unwrap_or_else(|| "waits for your answer".into()),
+            Status::Failed => told.unwrap_or_else(|| "its last turn failed".into()),
+            Status::Waiting => busy.unwrap_or_else(|| "done: waits for your next prompt".into()),
+            Status::Idle => busy.unwrap_or_else(|| "idle".into()),
+            Status::Running => told.unwrap_or_else(|| "running".into()),
+        };
+        lines.push(Line::from(vec![
+            Span::styled("▸ ", fg(sc)),
+            Span::styled(
+                util::truncate(&doing, width.saturating_sub(2)),
+                fg(theme::TEXT.mix(sc, 0.3)),
+            ),
+        ]));
+        if let (Some((worst, n)), Some(last)) = (guardview::summary(a), a.guard.last()) {
+            let pill = format!(" ▲ {n} ");
+            let ago = format!(" · {} ago", util::fmt_duration(now - last.at));
+            let room = width.saturating_sub(pill.width() + ago.width() + 1);
+            let what = util::truncate(
+                &format!("{} · {}", last.why, util::one_line(&last.what, 300)),
+                room,
+            );
+            lines.push(Line::from(vec![
+                Span::styled(
+                    pill,
+                    Style::new()
+                        .fg(theme::INK.c())
+                        .bg(guardview::color(worst).c())
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!(" {what}"), fg(guardview::color(last.level))),
+                Span::styled(ago, fg(theme::DIM)),
+            ]));
+        }
+
+        // The sub-agents take their rows at the bottom; the conversation gets the rest.
+        let subs = s.map(|s| s.subagents.as_slice()).unwrap_or_default();
+        let sub_rows = if subs.is_empty() {
+            0
+        } else {
+            1 + subs.len().min(DETAILS_SUBAGENTS) + usize::from(subs.len() > DETAILS_SUBAGENTS)
+        };
+        lines.push(heading("CONVERSATION", area.width, theme::agent(a.kind)));
+        match s {
+            Some(s) => {
+                let title = s.title.as_deref().filter(|t| !t.trim().is_empty());
+                lines.push(Line::from(Span::styled(
+                    util::truncate(&util::one_line(title.unwrap_or("untitled"), 300), width),
+                    match title {
+                        Some(_) => fg(theme::TEXT).add_modifier(Modifier::BOLD),
+                        None => fg(theme::DIM),
+                    },
+                )));
+                let room = usize::from(area.height).saturating_sub(lines.len() + sub_rows);
+                let asked = room.min(2).min(room.div_ceil(2));
+                said(
+                    &mut lines,
+                    "you",
+                    s.last_prompt.as_deref(),
+                    width,
+                    asked,
+                    theme::TEXT,
+                );
+                said(
+                    &mut lines,
+                    a.kind.label(),
+                    s.last_reply.as_deref(),
+                    width,
+                    room.saturating_sub(asked),
+                    theme::MUTED,
+                );
+            }
+            None => lines.push(Line::from(Span::styled(
+                "no session data for this agent",
+                fg(theme::DIM),
+            ))),
+        }
+        if !subs.is_empty() {
+            lines.push(heading("SUB-AGENTS", area.width, theme::agent(a.kind)));
+            for (i, sub) in subs.iter().take(DETAILS_SUBAGENTS).enumerate() {
+                let t = self.started.elapsed().as_secs_f64() + i as f64 * 0.37;
+                let (symbol, color) = board::sub_icon(sub, theme::agent(a.kind), t);
+                let mut spans = vec![
+                    Span::styled(format!("{symbol} "), fg(color)),
+                    Span::styled(
+                        sub.name.clone(),
+                        fg(theme::agent(a.kind)).add_modifier(Modifier::BOLD),
+                    ),
+                ];
+                if let Some(task) = &sub.task {
+                    spans.push(Span::styled(
+                        format!("  {}", util::one_line(task, 50)),
+                        fg(theme::MUTED),
+                    ));
+                }
+                if let Some(act) = &sub.activity {
+                    spans.push(Span::styled(
+                        format!("  · {}", util::one_line(act, 90)),
+                        fg(theme::TEXT.mix(color, 0.3)),
+                    ));
+                }
+                if let Some(last) = sub.last_activity {
+                    spans.push(Span::styled(
+                        format!("  {} ago", util::fmt_duration(now - last)),
+                        fg(theme::DIM),
+                    ));
+                }
+                lines.push(Line::from(spans));
+            }
+            if subs.len() > DETAILS_SUBAGENTS {
+                lines.push(Line::from(Span::styled(
+                    format!("+{} more", subs.len() - DETAILS_SUBAGENTS),
+                    fg(theme::DIM),
+                )));
+            }
+        }
+        lines
+    }
+
+    /// The right of the details pane: its folder, branch and session; its model and how full
+    /// the context is; its CPU over time (in the colors of its status then), its processes
+    /// and command. What doesn't fit is left out, the least needed first.
+    fn details_facts(&self, a: &Agent, area: Rect) -> Vec<Line<'static>> {
+        let now = Utc::now();
+        let width = usize::from(area.width);
+        let s = a.session.as_ref();
+        let fg = |c: Rgb| Style::new().fg(c.c());
+        let label = |l: &str| Span::styled(format!("{l:<8}"), fg(theme::DIM));
+        let room = width.saturating_sub(8);
+        // Each line with how much it is needed: 0 always stays, higher goes first.
+        let mut rows: Vec<(u8, Line<'static>)> = Vec::new();
+
+        rows.push((0, heading("WORKSPACE", area.width, theme::agent(a.kind))));
+        let cwd = a
+            .cwd
+            .as_deref()
+            .map(util::short_path)
+            .unwrap_or_else(|| "?".into());
+        rows.push((
+            0,
+            Line::from(vec![
+                label("folder"),
+                Span::styled(tail(&cwd, room), fg(theme::TEXT)),
+            ]),
+        ));
+        let branch = s.and_then(|s| s.git_branch.as_deref());
+        if branch.is_some() || a.editor.is_some() {
+            let mut parts = Vec::new();
+            if let Some(b) = branch {
+                parts.push(Span::styled(
+                    util::truncate(&format!("⌥ {b}"), room),
+                    fg(theme::BRANCH),
+                ));
+            }
+            if let Some(e) = &a.editor {
+                parts.push(Span::styled(format!("  in {}", e.name), fg(theme::MUTED)));
+            }
+            let mut line = vec![label("branch")];
+            line.extend(parts);
+            rows.push((1, Line::from(line)));
+        }
+        if let Some(id) = s.and_then(|s| s.id.as_deref()) {
+            rows.push((
+                2,
+                Line::from(vec![
+                    label("session"),
+                    Span::styled(util::truncate(id, room), fg(theme::MUTED)),
+                ]),
+            ));
+        }
+
+        rows.push((0, heading("MODEL", area.width, theme::agent(a.kind))));
+        let mut model = vec![
+            label("model"),
+            Span::styled(
+                util::truncate(
+                    s.and_then(|s| s.model.as_deref()).unwrap_or("-"),
+                    room.saturating_sub(12),
+                ),
+                fg(theme::TEXT),
+            ),
+        ];
+        if !a.modes.is_empty() {
+            model.push(Span::styled(
+                format!(" · {}", a.modes.join(" · ")),
+                fg(theme::MUTED),
+            ));
+        }
+        rows.push((0, Line::from(model)));
+        if let Some(s) = s {
+            let mut context = vec![label("context")];
+            if let Some(p) = s.context_percent() {
+                context.extend(gauge(p, room.saturating_sub(14).clamp(6, 20)));
+                context.push(Span::styled(format!(" {p:.0}%"), fg(theme::MUTED)));
+            }
+            if let Some(tok) = s.context_tokens {
+                let lead = if context.len() > 1 { " · " } else { "" };
+                context.push(Span::styled(
+                    format!("{lead}{} tokens", util::fmt_tokens(tok)),
+                    fg(theme::MUTED),
+                ));
+            }
+            if context.len() > 1 {
+                rows.push((1, Line::from(context)));
+            }
+            let mut spent = Vec::new();
+            if let Some(tok) = s.total_tokens {
+                spent.push(format!("{} total", util::fmt_tokens(tok)));
+            }
+            if let Some(c) = s.credits {
+                spent.push(format!("{c:.2} credits"));
+            }
+            if !spent.is_empty() {
+                rows.push((
+                    3,
+                    Line::from(vec![
+                        label("tokens"),
+                        Span::styled(spent.join(" · "), fg(theme::DIM)),
+                    ]),
+                ));
+            }
+        }
+
+        rows.push((0, heading("PROCESS", area.width, theme::agent(a.kind))));
+        // The CPU over the history kept, each bar in the color of the status it had then.
+        let history = self.history(a.pid);
+        let cpu_now = view::cpu_cell(a.cpu);
+        let bars = room.saturating_sub(cpu_now.width() + 1).max(4);
+        let recent: Vec<&Sample> = history
+            .iter()
+            .skip(history.len().saturating_sub(bars))
+            .collect();
+        let max = recent.iter().map(|smp| smp.cpu).fold(10.0_f32, f32::max);
+        let mut cpu = vec![label("cpu")];
+        cpu.extend(recent.iter().map(|smp| {
+            let level = (smp.cpu / max).clamp(0.0, 1.0);
+            Span::styled(
+                SPARK[((level * 7.0).round() as usize).min(7)],
+                fg(theme::status(smp.status).mix(theme::FAINT, 0.45 - level * 0.45)),
+            )
+        }));
+        cpu.push(Span::styled(format!(" {cpu_now}"), fg(theme::MUTED)));
+        rows.push((0, Line::from(cpu)));
+        let mut procs = format!("{} · mem {}", a.process_count, util::fmt_bytes(a.memory));
+        if let Some(c) = a.children.first() {
+            procs.push_str(&format!(
+                " · newest {} ({} ago)",
+                util::one_line(&c.command, 80),
+                util::fmt_duration(now - c.started_at)
+            ));
+        }
+        rows.push((
+            1,
+            Line::from(vec![
+                label("procs"),
+                Span::styled(util::truncate(&procs, room), fg(theme::TEXT)),
+            ]),
+        ));
+        rows.push((
+            2,
+            Line::from(vec![
+                label("cmd"),
+                Span::styled(util::truncate(&a.command, room), fg(theme::DIM)),
+            ]),
+        ));
+
+        // Leaves out the least needed lines until the rest fit.
+        let height = usize::from(area.height);
+        while rows.len() > height {
+            let Some(worst) = rows.iter().map(|(need, _)| *need).max().filter(|w| *w > 0) else {
+                break;
+            };
+            let at = rows
+                .iter()
+                .rposition(|(need, _)| *need == worst)
+                .unwrap_or(0);
+            rows.remove(at);
+        }
+        rows.into_iter().map(|(_, line)| line).collect()
+    }
+
+    /// The details pane as one list, for a narrow screen.
+    fn draw_details_list(&self, f: &mut Frame, area: Rect, a: &Agent) -> Vec<(Rect, String)> {
         let now = Utc::now();
         let s = a.session.as_ref();
         let sc = theme::status(a.status);
@@ -2495,6 +2904,92 @@ fn line_links(lines: &[Line], inner: Rect, known: &[String]) -> Vec<(Rect, Strin
         }
     }
     out
+}
+
+/// A section's heading in the details pane, in the agent's color, with a rule to the end of
+/// its column.
+fn heading(name: &str, width: u16, accent: Rgb) -> Line<'static> {
+    let rule = usize::from(width).saturating_sub(name.width() + 1);
+    Line::from(vec![
+        Span::styled(
+            name.to_owned(),
+            Style::new()
+                .fg(accent.mix(theme::MUTED, 0.35).c())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" {}", "─".repeat(rule)),
+            Style::new().fg(rule_color(accent).c()),
+        ),
+    ])
+}
+
+/// The rules between the details pane's sections and columns.
+fn rule_color(accent: Rgb) -> Rgb {
+    theme::BORDER.mix(accent, 0.3)
+}
+
+/// What one side said last, after a label, wrapped onto at most `rows` lines (the last one
+/// marked when it is cut).
+fn said(
+    lines: &mut Vec<Line<'static>>,
+    who: &str,
+    text: Option<&str>,
+    width: usize,
+    rows: usize,
+    color: Rgb,
+) {
+    if rows == 0 {
+        return;
+    }
+    let label = |l: &str| {
+        Span::styled(
+            format!("{:<8}", util::truncate(l, 7)),
+            Style::new().fg(theme::DIM.c()),
+        )
+    };
+    let text = text
+        .map(|t| util::one_line(t, 1200))
+        .filter(|t| !t.is_empty());
+    let Some(text) = text else {
+        lines.push(Line::from(vec![
+            label(who),
+            Span::styled("-", Style::new().fg(theme::DIM.c())),
+        ]));
+        return;
+    };
+    let wrapped = util::wrap(&text, width.saturating_sub(8));
+    let cut = wrapped.len() > rows;
+    for (i, l) in wrapped.into_iter().take(rows).enumerate() {
+        let l = if cut && i == rows - 1 {
+            util::truncate(&format!("{l} …"), width.saturating_sub(8))
+        } else {
+            l
+        };
+        lines.push(Line::from(vec![
+            label(if i == 0 { who } else { "" }),
+            Span::styled(l, Style::new().fg(color.c())),
+        ]));
+    }
+}
+
+/// The end of `text` that fits in `width` columns, marked when the start is left off: what
+/// tells one folder from another is at its end.
+fn tail(text: &str, width: usize) -> String {
+    if text.width() <= width || width == 0 {
+        return text.to_owned();
+    }
+    let mut kept: Vec<char> = Vec::new();
+    let mut used = 1;
+    for c in text.chars().rev() {
+        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if used + w > width {
+            break;
+        }
+        kept.push(c);
+        used += w;
+    }
+    std::iter::once('…').chain(kept.into_iter().rev()).collect()
 }
 
 /// The web links in what the details pane shows of an agent, whole.
