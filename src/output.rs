@@ -9,6 +9,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::collector::Snapshot;
 use crate::guard::{Check, Finding, Level};
 use crate::model::{Agent, AgentKind, Status};
+use crate::themes::Theme;
 use crate::update::Update;
 use crate::util;
 use crate::view::{self, Doing, Sort};
@@ -23,6 +24,8 @@ struct StreamLine<'a> {
     /// A newer agent-boards, when one is out.
     #[serde(skip_serializing_if = "Option::is_none")]
     update: Option<&'a Update>,
+    /// The dashboard's theme, which the notch app follows.
+    theme: Theme,
 }
 
 /// One agent in the stream's shape. The web view adds to it.
@@ -117,30 +120,38 @@ pub(crate) fn stream_agent(a: &Agent) -> StreamAgent<'_> {
     }
 }
 
-/// Writes one snapshot as a JSON line, with the newer version if one is out, and flushes it.
+/// Writes one snapshot as a JSON line, with the newer version if one is out and the
+/// dashboard's theme, and flushes it.
 pub fn write_stream(
     out: &mut impl Write,
     snapshot: &Snapshot,
     update: Option<&Update>,
+    theme: Theme,
 ) -> io::Result<()> {
-    serde_json::to_writer(&mut *out, &stream_line(snapshot, update)).map_err(io::Error::other)?;
+    serde_json::to_writer(&mut *out, &stream_line(snapshot, update, theme))
+        .map_err(io::Error::other)?;
     writeln!(out)?;
     out.flush()
 }
 
 /// One snapshot in the stream's shape: the agents in attention order, in the small, stable
 /// form other programs read (the notch app and the web view).
-pub fn stream_json(snapshot: &Snapshot) -> String {
-    serde_json::to_string(&stream_line(snapshot, None)).unwrap_or_else(|_| "{}".into())
+pub fn stream_json(snapshot: &Snapshot, theme: Theme) -> String {
+    serde_json::to_string(&stream_line(snapshot, None, theme)).unwrap_or_else(|_| "{}".into())
 }
 
-fn stream_line<'a>(snapshot: &'a Snapshot, update: Option<&'a Update>) -> StreamLine<'a> {
+fn stream_line<'a>(
+    snapshot: &'a Snapshot,
+    update: Option<&'a Update>,
+    theme: Theme,
+) -> StreamLine<'a> {
     let mut agents: Vec<&Agent> = snapshot.agents.iter().collect();
     view::sort(&mut agents, Sort::Attention);
     StreamLine {
         at: snapshot.taken_at.timestamp(),
         agents: agents.into_iter().map(stream_agent).collect(),
         update,
+        theme,
     }
 }
 

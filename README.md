@@ -290,9 +290,10 @@ and the dashboard remembers the choice for next time.
 - **bots**, **blobs**, **dinos**, **penguins**, **frogs** and **ghosts**: one design, in each
   agent's color
 
-`c` switches the theme and `C` goes back, remembered for next time too. A theme recolors the
-backgrounds, borders, text and accents; the statuses and the agents keep their colors, since
-they mean something, and so does a zoomed tab, which shows the agent's own.
+`c` switches the theme and `C` goes back, remembered for next time too; the web view and the
+notch app take it as well (see [Web view](#web-view) and [Notch](#notch-macos)). A theme
+recolors the backgrounds, borders, text and accents; the statuses and the agents keep their
+colors, since they mean something, and so does a zoomed tab, which shows the agent's own.
 
 - **default**: the dashboard's own look
 - **xmas**: pine green, snow falling through the empty space, lights along the header
@@ -933,11 +934,13 @@ name; `--project` takes a key, or `all`.
 Scan it with a phone on the same network (the same Wi-Fi, or a VPN like Tailscale) and it
 shows the running agents, refreshed every couple of seconds, each with an animated avatar
 whose face follows its status (busy at work, wide-eyed when it needs you, asleep when idle).
-The smiley button at the top picks the set: **Bots** (the default), **Blobs**, **Critters**
-(a fox for Claude Code, a cat for Codex, Kiro's ghost, a bunny for Gemini, an owl for
-Antigravity, a bear for the others) or the dashboard's **Pixel** mascots; the browser
-remembers the choice. The buttons at the top lay the agents out five ways, and the browser
-remembers that too:
+The palette button at the top picks the look. The theme is the dashboard's (`c` there, see
+[Board](#board)) and changes when it does, unless you give the browser one of its own; an
+agent's terminal keeps its own colors in any of them. The avatars come in sets: **Bots** (the
+default), **Blobs**, **Critters** (a fox for Claude Code, a cat for Codex, Kiro's ghost, a
+bunny for Gemini, an owl for Antigravity, a bear for the others) or the dashboard's **Pixel**
+mascots. The browser remembers both choices. The buttons at the top lay the agents out five
+ways, and the browser remembers that too:
 
 - **cards**: each agent with its status, what it is doing (the tool and its argument, or
   thinking), its sub-agents, branch, model, context use and what the guard flagged
@@ -1062,6 +1065,9 @@ Agent Notch shows your agents in the MacBook notch, like the iPhone's Dynamic Is
 - **when the guard raises an alert** (see [Guard](#guard-agents-that-overstep)), a red line
   says what the agent did, with `Open`; an agent's row in the list shows how many findings
   it has
+- **in the dashboard's theme** (`c` there, see [Board](#board)): the notch stays black, and
+  the open list gets the theme's mark by its title, its snow, blossoms, petals or bubbles
+  drifting behind the names and, for xmas and tết, lights along its lower edge
 
 ```sh
 make install-notch     # installs agent-boards and ~/Applications/AgentNotch.app, then starts it

@@ -11,9 +11,12 @@
   color-scheme: dark;
   /* Ink, like a terminal on a night shift: surfaces step up from the terminal's well to the
      controls, and borders are hairlines of the text color. */
-  --deep: #07080d; --bg: #0b0d14; --card: #11141c; --hover: #151922; --raised: #1a1e28;
-  --hair: rgba(238, 240, 245, .08); --hair2: rgba(238, 240, 245, .14);
+  --deep: #07080d; --bg: #0b0d14; --card: #11141c; --hover: #151922; --raised: #1a1e28; --raised2: #222735;
+  --desk: #262b37; --desk2: #1d212b;
   --text: #eef0f5; --text2: #a3a9b8; --text3: #7a8296;
+  /* The text color as r, g, b, for its see-through shades. */
+  --ink: 238, 240, 245;
+  --hair: rgba(var(--ink), .08); --hair2: rgba(var(--ink), .14);
   /* The one accent marks an agent that needs you. The other statuses are lamps toned to the ink. */
   --accent: #e27aa9;
   --working: #4cc38a; --waiting: #d9b650; --failed: #e5484d; --idle: #5b6478; --running: #a3a9b8;
@@ -24,6 +27,30 @@
 }
 @media (min-width: 760px) { :root { --edge: 24px; } }
 @media (min-width: 1200px) { :root { --edge: 32px; } }
+/* The dashboard's themes (`c` there): each tints the surfaces and the ink along the dashboard's
+   own ramp, colors the mark with its accents (--a1 to --a3) and may have something drift behind
+   everything (.sky) and lights strung along the header (.lights). The statuses keep their colors:
+   they mean something. */
+:root[data-theme="xmas"] {
+  --deep: #040c09; --bg: #06140e; --card: #0a1c14; --hover: #0c2117; --raised: #0e281b; --raised2: #153425;
+  --desk: #173828; --desk2: #102b1e; --text: #faf8f2; --text2: #bacbba; --text3: #88a58e; --ink: 250, 248, 242;
+  --a1: #ef4444; --a2: #facc15; --a3: #22c55e;
+}
+:root[data-theme="tet"] {
+  --deep: #100405; --bg: #1a0608; --card: #24090b; --hover: #290a0c; --raised: #310d0f; --raised2: #411314;
+  --desk: #461515; --desk2: #350e10; --text: #fff5e0; --text2: #e2c08d; --text3: #c09065; --ink: 255, 245, 224;
+  --a1: #fbbf24; --a2: #f97316; --a3: #ef4444;
+}
+:root[data-theme="sakura"] {
+  --deep: #0c070c; --bg: #140b13; --card: #1c101b; --hover: #21131f; --raised: #271625; --raised2: #341f30;
+  --desk: #392234; --desk2: #2b1928; --text: #fef4f8; --text2: #d9b9cd; --text3: #b28da6; --ink: 254, 244, 248;
+  --a1: #f472b6; --a2: #fb7185; --a3: #fdbacb;
+}
+:root[data-theme="ocean"] {
+  --deep: #020911; --bg: #030e1c; --card: #051527; --hover: #06192d; --raised: #081d35; --raised2: #0d2844;
+  --desk: #0f2b49; --desk2: #092039; --text: #ecf7fd; --text2: #a0c6dc; --text3: #719ebe; --ink: 236, 247, 253;
+  --a1: #22d3ee; --a2: #3b82f6; --a3: #818cf8;
+}
 .st-input { --c: var(--accent); }
 .st-waiting, .lv-warn { --c: var(--waiting); }
 .st-failed, .lv-alert { --c: var(--failed); }
@@ -39,10 +66,10 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 body.locked { overflow: hidden; }
-a { color: inherit; text-decoration-color: rgba(238, 240, 245, .35); text-underline-offset: 3px; }
+a { color: inherit; text-decoration-color: rgba(var(--ink), .35); text-underline-offset: 3px; }
 button { font: inherit; color: inherit; }
 code { font-family: var(--mono); }
-:focus-visible { outline: 2px solid rgba(238, 240, 245, .6); outline-offset: 2px; }
+:focus-visible { outline: 2px solid rgba(var(--ink), .6); outline-offset: 2px; }
 .ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .muted { color: var(--text3); }
 p.muted { margin: 16px 0 0; font-size: 13px; }
@@ -59,6 +86,10 @@ p.muted { margin: 16px 0 0; font-size: 13px; }
 .bar { display: flex; align-items: center; gap: 12px; max-width: 1440px; margin: 0 auto; }
 .brand { display: flex; align-items: center; gap: 8px; font-size: 16px; line-height: 20px; font-weight: 600; white-space: nowrap; }
 .brand .logo { display: block; width: 20px; height: 20px; }
+/* The mark in the theme's accents; without a theme, flat in the text color. */
+.brand .logo .a1 { stop-color: var(--a1, currentColor); }
+.brand .logo .a2 { stop-color: var(--a2, currentColor); }
+.brand .logo .a3 { stop-color: var(--a3, currentColor); }
 .live { --c: var(--idle); display: inline-flex; align-items: center; gap: 8px; font-size: 12px; line-height: 16px; color: var(--text2); white-space: nowrap; }
 .live.on { --c: var(--working); }
 .live.off { --c: var(--failed); }
@@ -222,31 +253,60 @@ main { max-width: calc(1440px + 2 * var(--edge)); margin: 0 auto; padding: 16px 
 @keyframes av-drip { 0% { transform: translateY(-4px); opacity: 0; } 30% { opacity: 1; } 100% { transform: translateY(10px); opacity: 0; } }
 @keyframes av-beat { 0%, 100% { transform: scale(.85); } 15% { transform: scale(1.1); } 30% { transform: scale(.9); } 45% { transform: scale(1.05); } }
 
-/* Choosing the avatars */
+/* Choosing the look: the theme, then the avatars */
 .tools { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-.avmenu {
+.lookmenu {
   position: fixed; z-index: 8; right: max(var(--edge), env(safe-area-inset-right)); width: min(360px, calc(100vw - 2 * var(--edge)));
+  overflow-y: auto; overscroll-behavior: contain;
   padding: 8px; border-radius: 16px; background: var(--card); border: 1px solid var(--hair2); box-shadow: 0 12px 32px rgba(0, 0, 0, .4);
   animation: rise .2s var(--ease);
 }
-.avmenu[hidden] { display: none; }
-.avmenu h3 { margin: 4px 8px 8px; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--text3); }
+.lookmenu[hidden] { display: none; }
+.lookmenu h3 { margin: 4px 8px 8px; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--text3); }
+.lookmenu h3 ~ h3 { margin-top: 16px; }
 .avopt {
   appearance: none; width: 100%; display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 8px; border: 0; border-radius: 8px;
   cursor: pointer; text-align: left; color: var(--text); background: none; transition: background-color .15s var(--ease);
 }
 .avopt + .avopt { margin-top: 2px; }
-@media (hover: hover) { .avopt:hover { background: var(--hover); } }
-.avopt[aria-checked="true"] { background: var(--raised); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06); }
+@media (hover: hover) { .avopt:hover, .thopt:hover { background: var(--hover); } }
+.avopt[aria-checked="true"], .thopt[aria-checked="true"] { background: var(--raised); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06); }
 .avopt .row4 { display: flex; gap: 4px; }
 .avopt b { flex: 1; font-size: 14px; font-weight: 500; }
+.avopt .muted { font-size: 13px; }
+.themes { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; margin-top: 2px; }
+.thopt {
+  appearance: none; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px 2px; border: 0; border-radius: 8px;
+  cursor: pointer; color: var(--text2); background: none; font-size: 12px; line-height: 16px; transition: background-color .15s var(--ease);
+}
+.thopt[aria-checked="true"] { color: var(--text); }
+.thopt span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A theme in small: its background with its accents on it. */
+.swatch { flex: none; display: flex; align-items: center; justify-content: center; gap: 4px; width: 40px; height: 28px; border-radius: 8px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
+.swatch i { width: 6px; height: 6px; border-radius: 50%; }
 @keyframes rise { from { opacity: 0; transform: translateY(-4px); } }
+
+/* What a theme has drift behind everything: glyphs falling (or rising), each on its own path. */
+.sky { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+.sky i { position: absolute; top: 0; font-style: normal; line-height: 1; animation: sky-fall var(--t) linear var(--d) infinite; }
+.sky.up i { animation-name: sky-up; }
+.sky b { display: block; font-weight: 400; animation: sky-sway var(--w) ease-in-out var(--d) infinite alternate; }
+.sky.swing b { animation-name: sky-swing; }
+@keyframes sky-fall { from { transform: translateY(-32px); opacity: 1; } to { transform: translateY(100vh); opacity: .45; } }
+@keyframes sky-up { from { transform: translateY(100vh); opacity: 1; } to { transform: translateY(-32px); opacity: .45; } }
+@keyframes sky-sway { from { transform: translateX(-6px); } to { transform: translateX(6px); } }
+@keyframes sky-swing { from { transform: translateX(-16px) rotate(-35deg); } to { transform: translateX(16px) rotate(35deg); } }
+/* And lights strung along the header's edge, each twinkling at its own pace. */
+.lights { position: absolute; left: 0; right: 0; bottom: -4px; height: 8px; pointer-events: none; }
+.lights i { position: absolute; top: 1px; width: 6px; height: 6px; margin-left: -3px; border-radius: 50%; background: var(--b); box-shadow: 0 0 6px 1px var(--b); animation: twinkle var(--t) ease-in-out var(--d) infinite alternate; }
+.lights.lanterns i { border-radius: 1px; transform: rotate(45deg); }
+@keyframes twinkle { from { opacity: .3; } to { opacity: 1; } }
 
 /* Graph */
 .graph { position: relative; max-width: 1000px; margin: 0 auto; }
 main > section[hidden] { display: none; }
 .graph .edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
-.gbox { fill: var(--card); stroke: rgba(238, 240, 245, .08); }
+.gbox { fill: var(--card); stroke: rgba(var(--ink), .08); }
 .edge { fill: none; stroke: var(--c); stroke-width: 1.5; stroke-opacity: .6; }
 .edge.st-working, .edge.st-input { stroke-opacity: .9; }
 .edge.st-idle, .edge.st-running { stroke: var(--text3); stroke-dasharray: 2 4; stroke-opacity: .5; }
@@ -265,8 +325,8 @@ main > section[hidden] { display: none; }
 }
 .gnode.st-input .mbox { box-shadow: inset 0 0 0 1px rgba(226, 122, 169, .6); }
 @media (hover: hover) {
-  .gnode:hover .mbox { background: #222735; }
-  .gnode:hover .n1 b { text-decoration: underline; text-decoration-color: rgba(238, 240, 245, .35); text-underline-offset: 3px; }
+  .gnode:hover .mbox { background: var(--raised2); }
+  .gnode:hover .n1 b { text-decoration: underline; text-decoration-color: rgba(var(--ink), .35); text-underline-offset: 3px; }
 }
 .gnode .nt { min-width: 0; flex: 1; text-shadow: 0 0 4px var(--card), 0 0 8px var(--card); }
 .gnode .n1, .gnode .n2, .gnode .srow { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
@@ -338,11 +398,11 @@ main > section[hidden] { display: none; }
 .scene .who { position: absolute; left: 50%; top: 0; width: 72px; height: 72px; margin-left: -36px; display: grid; place-items: center; }
 .laptop {
   position: absolute; left: 50%; bottom: 8px; width: 64px; height: 24px; margin-left: -32px; display: grid; place-items: center;
-  border-radius: 6px 6px 2px 2px; background: linear-gradient(#262b37, #1d212b); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
+  border-radius: 6px 6px 2px 2px; background: linear-gradient(var(--desk), var(--desk2)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
 }
 .desk.st-working .laptop .lamp { animation: led 1.6s steps(1) infinite; }
 @keyframes led { 0%, 100% { opacity: 1; } 12% { opacity: .4; } 18% { opacity: 1; } 46% { opacity: .5; } 52% { opacity: 1; } }
-.desk-top { position: absolute; left: 0; right: 0; bottom: 0; height: 8px; border-radius: 4px; background: #262b37; }
+.desk-top { position: absolute; left: 0; right: 0; bottom: 0; height: 8px; border-radius: 4px; background: var(--desk); }
 .plate { align-self: stretch; min-width: 0; margin-top: 12px; padding: 0 4px; }
 .plate b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 20px; font-weight: 500; }
 .plate > span { display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; font-size: 12px; line-height: 16px; color: var(--text3); }
@@ -368,7 +428,7 @@ main > section[hidden] { display: none; }
 .tlab .tx > span { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 16px; color: var(--text3); }
 .tl-track { position: relative; height: 100%; }
 .tl-lines i { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--hair); }
-.tl-lines i.tl-now { right: 0; background: rgba(238, 240, 245, .24); }
+.tl-lines i.tl-now { right: 0; background: rgba(var(--ink), .24); }
 .tl-run, .tl-state { position: absolute; top: 50%; right: 0; height: 8px; margin-top: -4px; border-radius: 4px; }
 .tl-run { background: var(--raised); box-shadow: inset 0 0 0 1px var(--hair2); }
 .tl-state { min-width: 4px; background: var(--c); }
@@ -447,7 +507,7 @@ main > section[hidden] { display: none; }
 .ptitle { font-size: 15px; line-height: 20px; font-weight: 500; overflow-wrap: anywhere; }
 .text { position: relative; padding: 12px; border-radius: 10px; font-size: 14px; line-height: 20px; border: 1px solid var(--hair); white-space: pre-wrap; overflow-wrap: anywhere; }
 .text.clip { max-height: 192px; overflow: hidden; }
-.text.clip::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 56px; background: linear-gradient(rgba(17, 20, 28, 0), var(--card)); }
+.text.clip::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 56px; background: linear-gradient(transparent, var(--card)); }
 button.more { appearance: none; border: 0; background: none; cursor: pointer; margin-top: 4px; padding: 4px 0; font-size: 13px; font-weight: 500; color: var(--text2); transition: color .15s var(--ease); }
 @media (hover: hover) { button.more:hover { color: var(--text); } }
 .facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -464,8 +524,8 @@ button.more { appearance: none; border: 0; background: none; cursor: pointer; ma
 }
 button.chip { appearance: none; cursor: pointer; transition: color .15s var(--ease), border-color .15s var(--ease); }
 @media (hover: hover) { button.chip:hover { color: var(--text); } }
-button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
-.alink { margin-right: 12px; color: var(--text); text-decoration: underline; text-decoration-color: rgba(238, 240, 245, .35); text-underline-offset: 3px; }
+button.chip.on { color: var(--text); border-color: rgba(var(--ink), .28); }
+.alink { margin-right: 12px; color: var(--text); text-decoration: underline; text-decoration-color: rgba(var(--ink), .35); text-underline-offset: 3px; }
 .list { overflow: hidden; border-radius: 10px; border: 1px solid var(--hair); }
 .row { display: flex; gap: 12px; padding: 8px 12px; }
 .row + .row { border-top: 1px solid var(--hair); }
@@ -511,7 +571,13 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
   box-shadow: 0 8px 24px rgba(0, 0, 0, .4); transition: transform .15s var(--ease);
 }
 .golive:active { transform: scale(.97); }
-.term { min-height: 224px; padding: 12px; overflow-x: auto; border-radius: 10px; background: var(--deep); border: 1px solid var(--hair); font: 12px/1.4 var(--mono); color: var(--text); white-space: pre; tab-size: 4; }
+/* The agent's terminal keeps its own colors in any theme, as the dashboard's zoom does: the
+   server draws reverse video in them (TERM_FG and TERM_BG in api.rs). */
+.term {
+  --ink: 238, 240, 245;
+  min-height: 224px; padding: 12px; overflow-x: auto; border-radius: 10px; background: #07080d; border: 1px solid var(--hair);
+  font: 12px/1.4 var(--mono); color: #eef0f5; white-space: pre; tab-size: 4;
+}
 .term.wrap { white-space: pre-wrap; word-break: break-all; }
 .term .ln { min-height: 1.4em; }
 .term .b { font-weight: 700; }
@@ -520,7 +586,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
 .term .u { text-decoration: underline; }
 .term .s { text-decoration: line-through; }
 .term .u.s { text-decoration: underline line-through; }
-.term a { color: inherit; text-decoration: underline; text-underline-offset: 2px; text-decoration-color: rgba(238, 240, 245, .5); }
+.term a { color: inherit; text-decoration: underline; text-underline-offset: 2px; text-decoration-color: rgba(var(--ink), .5); }
 .hint { padding: 32px 16px; text-align: center; color: var(--text2); }
 .hint b { display: block; font-size: 15px; line-height: 20px; font-weight: 500; color: var(--text); }
 .hint p { max-width: 400px; margin: 8px auto 0; font-size: 13px; line-height: 20px; }
@@ -545,7 +611,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
   transition: border-color .15s var(--ease);
 }
 .composer textarea::placeholder { color: var(--text3); }
-.composer textarea:focus { border-color: rgba(238, 240, 245, .3); box-shadow: 0 0 0 3px rgba(238, 240, 245, .08); }
+.composer textarea:focus { border-color: rgba(var(--ink), .3); box-shadow: 0 0 0 3px rgba(var(--ink), .08); }
 .composer textarea:disabled { opacity: .6; }
 .sendbtn {
   flex: none; display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 10px; cursor: pointer;
@@ -566,7 +632,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
 .namebox { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; margin: -4px 0 4px; }
 .namebox input {
   flex: 1 1 200px; min-width: 0; height: 36px; padding: 0 12px; border-radius: 10px; outline: none;
-  color: var(--text); background: var(--raised); border: 1px solid rgba(238, 240, 245, .3); font: inherit; font-size: 16px; line-height: 20px;
+  color: var(--text); background: var(--raised); border: 1px solid rgba(var(--ink), .3); font: inherit; font-size: 16px; line-height: 20px;
 }
 .namebox input::placeholder { color: var(--text3); }
 .namebox input:disabled { opacity: .6; }
@@ -585,7 +651,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
   cursor: pointer; text-align: left; font-size: 14px; line-height: 20px; color: var(--text); background: var(--raised); border: 1px solid var(--hair);
   transition: background-color .15s var(--ease), border-color .15s var(--ease), transform .15s var(--ease);
 }
-@media (hover: hover) { .choice:hover:not(:disabled) { background: #222735; border-color: var(--hair2); } }
+@media (hover: hover) { .choice:hover:not(:disabled) { background: var(--raised2); border-color: var(--hair2); } }
 .choice:active:not(:disabled) { transform: scale(.99); }
 .choice:disabled { cursor: progress; opacity: .6; }
 .choice b { flex: none; min-width: 16px; font: 500 12px/20px var(--mono); color: var(--text3); }
@@ -650,13 +716,13 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
         <button type="button" role="tab" data-view="timeline" data-icon="timeline" title="Timeline" aria-label="Timeline"><span>Timeline</span></button>
       </div>
       <button type="button" id="masterbtn" class="iconbtn" title="Ask the master" aria-label="Ask the master" data-icon="chat" hidden></button>
-      <button type="button" id="avbtn" class="iconbtn" title="Avatars" aria-label="Choose the avatars" aria-haspopup="menu" data-icon="smile"></button>
+      <button type="button" id="lookbtn" class="iconbtn" title="Look" aria-label="Choose the theme and the avatars" aria-haspopup="menu" data-icon="palette"></button>
       <button type="button" id="signout" class="iconbtn" title="Sign out" aria-label="Sign out" data-icon="logout" hidden></button>
     </div>
   </div>
   <div id="counts" class="counts"></div>
 </header>
-<div id="avmenu" class="avmenu" role="menu" aria-label="Avatars" hidden></div>
+<div id="lookmenu" class="lookmenu" role="menu" aria-label="Look" hidden></div>
 <div id="notice" class="notice" role="alert" hidden></div>
 <main>
   <section id="cards" class="cards" aria-label="Agents"></section>
@@ -748,6 +814,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     send: ["M14.25 1.75 7.25 8.75", "M14.25 1.75 9.75 14.25 7.25 8.75 1.75 6.25z"],
     logout: ["M6.25 13.75h-2.5c-.85 0-1.5-.65-1.5-1.5v-8.5c0-.85.65-1.5 1.5-1.5h2.5", "M10.25 11.25 13.5 8l-3.25-3.25", "M13.5 8H6"],
     smile: ["M8 1.75a6.25 6.25 0 1 0 0 12.5 6.25 6.25 0 0 0 0-12.5z", "M5.4 9.4c.6.95 1.5 1.45 2.6 1.45s2-.5 2.6-1.45", "M6 6.3h.01", "M10 6.3h.01"],
+    palette: ["M8 1.75c-3.5 0-6.25 2.6-6.25 6 0 3.45 2.75 6.5 6.1 6.5 1 0 1.5-.6 1.5-1.35 0-.85-.7-1.2-.7-2.05 0-.8.65-1.35 1.45-1.35h1.6c1.7 0 2.55-1.2 2.55-2.6 0-2.9-2.8-5.15-6.25-5.15z", "M5 8.25h.01", "M5.75 5.25h.01", "M8.75 4.25h.01", "M11.25 5.75h.01"],
     up: ["M8 13V3.5", "M4 7.25 8 3.25l4 4"],
     down: ["M8 3v9.5", "M4 8.75l4 4 4-4"],
     chat: ["M3.25 2.75h9.5c.85 0 1.5.65 1.5 1.5v5.5c0 .85-.65 1.5-1.5 1.5H8.5l-3.25 2.5v-2.5h-2c-.85 0-1.5-.65-1.5-1.5v-5.5c0-.85.65-1.5 1.5-1.5z", "M5 6h6", "M5 8.25h3.5"],
@@ -1113,18 +1180,32 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     return el;
   }
 
-  function avMenu() {
-    const menu = $("avmenu");
+  // The look: the theme first, then the avatars.
+  function lookMenu() {
+    const menu = $("lookmenu");
     if (!menu.hidden) { menu.hidden = true; return; }
     menu.textContent = "";
-    menu.append(h("h3", {text: "Avatars"}));
+    const dash = dashTheme();
+    menu.append(h("h3", {text: "Theme"}),
+      h("button", {type: "button", class: "avopt", role: "menuitemradio", "aria-checked": String(!PICK),
+        on: {click: () => { setTheme(""); menu.hidden = true; }}},
+        swatch(dash), h("b", {text: "Like the dashboard"}), h("span", {class: "muted", text: dash.name}), PICK ? null : icon("check")));
+    const grid = h("div", {class: "themes"});
+    for (const t of THEMES) {
+      grid.append(h("button", {type: "button", class: "thopt", role: "menuitemradio", "aria-checked": String(PICK === t.id),
+        on: {click: () => { setTheme(t.id); menu.hidden = true; }}}, swatch(t), h("span", {text: t.name})));
+    }
+    menu.append(grid, h("h3", {text: "Avatars"}));
     const show = [["claude", "working", "tool"], ["codex", "waiting"], ["kiro", "idle"], ["gemini", "input"]];
     for (const s of AVSETS) {
       const faces = h("span", {class: "row4"}, ...show.map(([k, st, doing], i) => avatar(k, st, doing, 32, i * 41, false, s.id)));
       menu.append(h("button", {type: "button", class: "avopt", role: "menuitemradio", "aria-checked": String(s.id === AVSET),
         on: {click: () => { setAvatars(s.id); menu.hidden = true; }}}, faces, h("b", {text: s.name}), s.id === AVSET ? icon("check") : null));
     }
-    menu.style.top = Math.round(document.querySelector(".top").getBoundingClientRect().bottom + 8) + "px";
+    // Under the header, scrolling when the screen is short.
+    const top = Math.round(document.querySelector(".top").getBoundingClientRect().bottom + 8);
+    menu.style.top = top + "px";
+    menu.style.maxHeight = Math.max(160, innerHeight - top - 16) + "px";
     menu.hidden = false;
   }
 
@@ -1142,10 +1223,95 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     if (P.pid != null) head(current() || {pid: P.pid, kind: "", project: "pid " + P.pid, status: "running"});
   }
 
-  // The mark: a pixel bot's head, like the dashboard's mascots, flat in the text color.
+  // ---- Themes: the dashboard's (`c` there), unless this browser has its own ----
+
+  // As in the dashboard (src/themes.rs): the background and the accents, for the swatches and
+  // the browser's bar (the rest is CSS, under :root[data-theme]), what drifts behind everything
+  // (a glyph every `gap` pixels across, taking `time` seconds to cross the screen) and the
+  // lights along the header.
+  const THEMES = [
+    {id: "default", name: "Default", bg: "#0b0d14", accents: ["#2dd4bf", "#a78bfa", "#f472b6"]},
+    {id: "xmas", name: "Xmas", bg: "#06140e", accents: ["#ef4444", "#facc15", "#22c55e"],
+      drift: {glyphs: ["\u00b7", "\u2219", "*", "\u2744\ufe0e"], colors: ["#f1f5f9", "#bae6fd", "#e2e8f0"], gap: 36, time: [12, 26]},
+      lights: {colors: ["#ef4444", "#22c55e", "#facc15", "#60a5fa"]}},
+    {id: "tet", name: "T\u1ebft", bg: "#1a0608", accents: ["#fbbf24", "#f97316", "#ef4444"],
+      drift: {glyphs: ["\u273f", "\u2740", "\u00b7"], colors: ["#facc15", "#fbbf24", "#f472b6"], gap: 64, time: [18, 34], swing: true},
+      lights: {colors: ["#ef4444", "#fbbf24"], lanterns: true}},
+    {id: "sakura", name: "Sakura", bg: "#140b13", accents: ["#f472b6", "#fb7185", "#fdbacb"],
+      drift: {glyphs: ["\u2740", "\u00b7", "\u273f", "\u2219"], colors: ["#f9a8d4", "#fbcfe8", "#f472b6"], gap: 64, time: [20, 40], swing: true}},
+    {id: "ocean", name: "Ocean", bg: "#030e1c", accents: ["#22d3ee", "#3b82f6", "#818cf8"],
+      drift: {glyphs: ["\u00b0", "\u2218", "\u00b7", "\u25cb"], colors: ["#67e8f9", "#a5f3fc", "#7dd3fc"], gap: 80, time: [22, 44], up: true}},
+  ];
+  const themeOf = (id) => THEMES.find((t) => t.id === id) || THEMES[0];
+  // This browser's own theme; "" takes the dashboard's.
+  let PICK = THEMES.some((t) => t.id === load("ab-theme")) ? load("ab-theme") : "";
+  let SHOWN = null;
+  // The dashboard's, as the server said last; kept for the next visit, so it shows from the start.
+  const dashTheme = () => themeOf((STATE && STATE.theme) || load("ab-dash-theme"));
+  // A theme in small: its background with its accents on it.
+  const swatch = (t) => h("span", {class: "swatch", style: "background:" + t.bg}, ...t.accents.map((c) => h("i", {style: "background:" + c})));
+
+  function setTheme(id) {
+    PICK = id;
+    save("ab-theme", id);
+    applyTheme();
+  }
+
+  function applyTheme() {
+    if (STATE && STATE.theme && STATE.theme !== load("ab-dash-theme")) save("ab-dash-theme", STATE.theme);
+    const t = PICK ? themeOf(PICK) : dashTheme();
+    if (t === SHOWN) return;
+    SHOWN = t;
+    if (t.id === "default") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = t.id;
+    document.querySelector('meta[name="theme-color"]').setAttribute("content", t.bg);
+    drawSky(t);
+    drawLights(t);
+  }
+
+  const any = (list) => list[Math.floor(Math.random() * list.length)];
+  const fixed = (x, digits) => x.toFixed(digits === undefined ? 1 : digits);
+
+  // What drifts behind everything, each glyph with its own pace, start, size and sway; nothing
+  // when the system asks for less motion.
+  function drawSky(t) {
+    const old = $("sky");
+    if (old) old.remove();
+    const d = t.drift;
+    if (!d || STILL) return;
+    const sky = h("div", {id: "sky", class: "sky" + (d.up ? " up" : "") + (d.swing ? " swing" : ""), "aria-hidden": "true"});
+    const n = Math.max(6, Math.min(60, Math.round(innerWidth / d.gap)));
+    for (let i = 0; i < n; i++) {
+      const time = d.time[0] + Math.random() * (d.time[1] - d.time[0]);
+      sky.append(h("i", {style: `left:${fixed((i + Math.random()) / n * 100, 2)}%;--t:${fixed(time)}s;--d:${fixed(-Math.random() * time)}s;--w:${fixed(2.5 + Math.random() * 2)}s`},
+        h("b", {text: any(d.glyphs), style: `color:${any(d.colors)};font-size:${fixed(10 + Math.random() * 9, 0)}px;opacity:${fixed(.55 + Math.random() * .4, 2)}`})));
+    }
+    document.body.prepend(sky);
+  }
+
+  // Lights along the header's lower edge, about one every 28 pixels, each on its own pace.
+  const bulbs = () => Math.max(8, Math.min(80, Math.round(innerWidth / 28)));
+  function drawLights(t) {
+    const top = document.querySelector(".top");
+    const old = top.querySelector(".lights");
+    if (old) old.remove();
+    const l = t.lights;
+    if (!l) return;
+    const box = h("div", {class: "lights" + (l.lanterns ? " lanterns" : ""), "aria-hidden": "true"});
+    const n = bulbs();
+    for (let i = 0; i < n; i++) {
+      box.append(h("i", {style: `left:${fixed((i + .5) / n * 100, 2)}%;--b:${l.colors[i % l.colors.length]};--t:${fixed(1.2 + Math.random() * 1.4, 2)}s;--d:${fixed(-Math.random() * 3, 2)}s`}));
+    }
+    top.append(box);
+  }
+
+  // The mark: a pixel bot's head, like the dashboard's mascots, in the theme's accents (flat in
+  // the text color without a theme).
   function logo() {
     const svg = sv("svg", {viewBox: "0 -1 20 20", class: "logo", "aria-hidden": "true"});
-    svg.append(sv("path", {fill: "currentColor", "fill-rule": "evenodd", "shape-rendering": "crispEdges",
+    svg.append(sv("defs", null, sv("linearGradient", {id: "logo-ink", x1: 0, y1: 0, x2: 1, y2: 1},
+      sv("stop", {offset: 0, class: "a1"}), sv("stop", {offset: .5, class: "a2"}), sv("stop", {offset: 1, class: "a3"}))));
+    svg.append(sv("path", {fill: "url(#logo-ink)", "fill-rule": "evenodd", "shape-rendering": "crispEdges",
       d: "M8 0h4v2h-1v2h5v2h2v2h2v6h-2v2h-2v2H4v-2H2v-2H0V8h2V6h2V4h5V2H8zM6 8v4h2V8zm6 0v4h2V8z"}));
     return svg;
   }
@@ -1217,6 +1383,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
       if (!r.ok) throw new Error("HTTP " + r.status);
       STATE = await r.json();
       lastOk = nowS();
+      applyTheme();
       render();
     } catch (e) { /* offline: shown by the dot, tried again below */ }
     setLive();
@@ -2802,6 +2969,7 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
   }
 
   async function boot() {
+    applyTheme();
     for (const el of document.querySelectorAll("[data-icon]")) el.prepend(icon(el.dataset.icon));
     $("logo").append(logo());
     for (const b of document.querySelectorAll(".switch button")) b.addEventListener("click", () => setView(b.dataset.view));
@@ -2830,14 +2998,19 @@ button.chip.on { color: var(--text); border-color: rgba(238, 240, 245, .28); }
     });
     $("composer").addEventListener("submit", (e) => { e.preventDefault(); sendPrompt(); });
     $("signout").addEventListener("click", signOut);
-    $("avbtn").addEventListener("click", (e) => { e.stopPropagation(); avMenu(); });
-    // A tap anywhere else, or Escape, puts the avatar menu away.
-    document.addEventListener("click", (e) => { if (!$("avmenu").contains(e.target)) $("avmenu").hidden = true; });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("avmenu").hidden = true; });
+    $("lookbtn").addEventListener("click", (e) => { e.stopPropagation(); lookMenu(); });
+    // A tap anywhere else, or Escape, puts the menu away.
+    document.addEventListener("click", (e) => { if (!$("lookmenu").contains(e.target)) $("lookmenu").hidden = true; });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("lookmenu").hidden = true; });
     let resizing = 0;
     window.addEventListener("resize", () => {
       clearTimeout(resizing);
-      resizing = setTimeout(() => { if (view === "graph" && STATE) renderGraph(STATE.agents); }, 120);
+      resizing = setTimeout(() => {
+        if (view === "graph" && STATE) renderGraph(STATE.agents);
+        // As many lights as the new width takes.
+        const lights = document.querySelector(".top .lights");
+        if (SHOWN && lights && lights.childElementCount !== bulbs()) drawLights(SHOWN);
+      }, 120);
     });
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) { clearTimeout(pollTimer); clearTimeout(P.dtimer); clearTimeout(P.stimer); clearTimeout(P.atimer); P.atimer = 0; clearTimeout(M.timer); return; }

@@ -61,6 +61,8 @@ struct StreamLine: Decodable {
     let agents: [Agent]
     /// A newer agent-boards, when one is out.
     let update: Update?
+    /// The dashboard's theme; older agent-boards sends none.
+    let theme: String?
 }
 
 /// A newer release of agent-boards, and how to get it.
@@ -188,6 +190,73 @@ enum Palette {
     static let dim = Color(white: 0.42)
 }
 
+/// The dashboard's themes (`c` there), which the notch follows. The notch itself stays black,
+/// as the camera housing it grows from is: a theme brings its own mark by the title, something
+/// drifting through the open list and, for some, lights along its lower edge. The colors of the
+/// statuses and the agents stay what they are: they mean something.
+enum Theme: String {
+    case plain = "default", xmas, tet, sakura, ocean
+
+    /// What drifts through the open list, as in the dashboard (src/themes.rs).
+    struct Drift {
+        let glyphs: [String]
+        let colors: [Color]
+        /// Points a second; below 0 they rise.
+        let speed: Double
+        /// How many at a time.
+        let count: Int
+        /// How far they sway from side to side, in points.
+        let sway: Double
+    }
+
+    private static func colors(_ list: UInt32...) -> [Color] { list.map { Color(rgb: $0) } }
+
+    /// The mark by the title: the first of these symbols this macOS has, in this color.
+    private var mark: (symbols: [String], color: Color) {
+        switch self {
+        case .plain: return (["sparkles"], Palette.provider("kiro"))
+        case .xmas: return (["snowflake"], Color(rgb: 0xBAE6FD))
+        case .tet: return (["fireworks", "sparkles"], Color(rgb: 0xFBBF24))
+        case .sakura: return (["camera.macro", "leaf.fill"], Color(rgb: 0xF9A8D4))
+        case .ocean: return (["bubbles.and.sparkles", "drop.fill"], Color(rgb: 0x22D3EE))
+        }
+    }
+
+    var symbol: String {
+        mark.symbols.first { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil } ?? "sparkles"
+    }
+
+    var color: Color { mark.color }
+
+    var drift: Drift? {
+        switch self {
+        case .plain: return nil
+        case .xmas:
+            // Text presentation for the snowflake, so it takes the color instead of the emoji's.
+            return Drift(glyphs: ["·", "∙", "*", "❄\u{FE0E}"], colors: Theme.colors(0xF1F5F9, 0xBAE6FD, 0xE2E8F0),
+                         speed: 22, count: 22, sway: 3)
+        case .tet:
+            return Drift(glyphs: ["✿", "❀", "·"], colors: Theme.colors(0xFACC15, 0xFBBF24, 0xF472B6),
+                         speed: 13, count: 12, sway: 7)
+        case .sakura:
+            return Drift(glyphs: ["❀", "·", "✿", "∙"], colors: Theme.colors(0xF9A8D4, 0xFBCFE8, 0xF472B6),
+                         speed: 11, count: 12, sway: 10)
+        case .ocean:
+            return Drift(glyphs: ["°", "∘", "·", "○"], colors: Theme.colors(0x67E8F9, 0xA5F3FC, 0x7DD3FC),
+                         speed: -10, count: 10, sway: 2.5)
+        }
+    }
+
+    /// The lights along the lower edge, in turn, and whether they are lanterns (diamonds).
+    var lights: (colors: [Color], lanterns: Bool) {
+        switch self {
+        case .xmas: return (Theme.colors(0xEF4444, 0x22C55E, 0xFACC15, 0x60A5FA), false)
+        case .tet: return (Theme.colors(0xEF4444, 0xFBBF24), true)
+        default: return ([], false)
+        }
+    }
+}
+
 enum Symbols {
     static func tool(_ kind: String?) -> String {
         switch kind {
@@ -231,6 +300,8 @@ final class Store: ObservableObject {
     @Published private(set) var agents: [Agent] = []
     /// A newer agent-boards, once the stream says one is out.
     @Published private(set) var update: Update?
+    /// The dashboard's theme, as the stream says.
+    @Published private(set) var theme = Theme.plain
     @Published private(set) var problem: String?
     @Published private(set) var peek: Peek?
 
@@ -330,6 +401,9 @@ final class Store: ObservableObject {
                     update = snapshot.update
                     if let u = update { announce(u) }
                 }
+                // One this notch doesn't know yet looks like the dashboard's own.
+                let theme = Theme(rawValue: snapshot.theme ?? "") ?? .plain
+                if theme != self.theme { self.theme = theme }
             }
         }
     }
@@ -773,6 +847,10 @@ struct NotchView: View {
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 shape.fill(Color.black)
+                if state.expanded && store.theme != .plain {
+                    Sky(theme: store.theme, top: state.notch.height)
+                        .transition(.opacity)
+                }
                 Group {
                     if state.expanded {
                         Expanded(store: store, state: state)
@@ -1209,8 +1287,8 @@ struct Expanded: View {
                     } else {
                         // A click on the title brings up the dashboard.
                         HStack(spacing: 8) {
-                            Image(systemName: "sparkles")
-                                .foregroundStyle(Palette.provider("kiro"))
+                            Image(systemName: store.theme.symbol)
+                                .foregroundStyle(store.theme.color)
                             Text("agents")
                                 .foregroundStyle(.white)
                         }
@@ -1297,6 +1375,114 @@ struct Expanded: View {
             }
             Spacer(minLength: 0)
         }
+    }
+}
+
+/// What the theme has drift through the open notch, behind the list, and the lights along its
+/// lower edge. Drawn from the clock, as the dashboard draws them: where each one is follows
+/// from the time, so nothing is kept between frames. Still when the system asks for less motion.
+struct Sky: View {
+    let theme: Theme
+    /// Where the list starts, below the title row.
+    let top: CGFloat
+
+    var body: some View {
+        let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: still)) { timeline in
+            Canvas { ctx, size in
+                paint(ctx, size: size, t: timeline.date.timeIntervalSinceReferenceDate)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    /// The frame at time `t`, in seconds.
+    func paint(_ ctx: GraphicsContext, size: CGSize, t: Double) {
+        // Below the title row and right of the status icons, where a glyph could pass for a
+        // status: it falls (or rises) behind the names only.
+        let left = Metrics.shoulder + 44
+        let area = CGRect(x: left, y: top, width: size.width - left - Metrics.shoulder, height: size.height - top)
+        if let d = theme.drift, area.width > 0, area.height > 0 {
+            var clipped = ctx
+            clipped.clip(to: Path(area))
+            drift(d, in: clipped, area: area, t: t)
+        }
+        lights(in: ctx, size: size, t: t)
+    }
+
+    private func drift(_ d: Theme.Drift, in ctx: GraphicsContext, area: CGRect, t: Double) {
+        let span = area.height + 24
+        // Each glyph in each color is laid out once a frame, however many show it.
+        var laid: [Int: GraphicsContext.ResolvedText] = [:]
+        for i in 0..<d.count {
+            // Its own column, pace, start, glyph, color and size, the same every frame.
+            let h = Sky.hash(UInt64(i) &* 7919 &+ 104_729)
+            let column = area.minX + (Double(i) + Double(h % 1000) / 1000) / Double(d.count) * area.width
+            let pace = 0.6 + Double((h >> 10) % 80) / 100
+            let phase = Double((h >> 20) % 1000) / 1000 * span
+            let travelled = (phase + t * abs(d.speed) * pace).truncatingRemainder(dividingBy: span)
+            let down = d.speed >= 0 ? travelled - 12 : span - 12 - travelled
+            let x = column + sin(t * 0.9 + phase) * d.sway
+            let g = Int((h >> 30) % UInt64(d.glyphs.count))
+            let c = Int((h >> 40) % UInt64(d.colors.count))
+            let key = g * d.colors.count + c
+            let text: GraphicsContext.ResolvedText
+            if let known = laid[key] {
+                text = known
+            } else {
+                text = ctx.resolve(Text(d.glyphs[g]).font(.system(size: 10)).foregroundColor(d.colors[c]))
+                laid[key] = text
+            }
+            // Fainter toward the edge they leave by.
+            let through = max(0, min(1, down / area.height))
+            let fade = d.speed >= 0 ? through : 1 - through
+            var one = ctx
+            one.opacity = 0.42 * (1 - fade * 0.6)
+            one.translateBy(x: x, y: area.minY + down)
+            let scale = 0.8 + Double((h >> 50) % 50) / 100
+            one.scaleBy(x: scale, y: scale)
+            one.draw(text, at: .zero)
+        }
+    }
+
+    /// Inside the rounded corners, in the empty band below the list, each light twinkling at its
+    /// own pace.
+    private func lights(in ctx: GraphicsContext, size: CGSize, t: Double) {
+        let (colors, lanterns) = theme.lights
+        let inset = Metrics.shoulder + 24
+        let across = size.width - 2 * inset
+        guard !colors.isEmpty, across > 0 else { return }
+        let y = size.height - 7
+        let n = max(2, Int(across / 18))
+        let step = across / Double(n - 1)
+        for i in 0..<n {
+            let x = inset + Double(i) * step
+            let period = 1.6 + Double(i % 5) * 0.3
+            let twinkle = 0.5 + 0.5 * sin(2 * .pi * t / period + Double(i) * 0.77)
+            let color = colors[i % colors.count]
+            let glow = CGRect(x: x - 5, y: y - 5, width: 10, height: 10)
+            ctx.fill(Path(ellipseIn: glow), with: .color(color.opacity(0.2 * twinkle)))
+            var bulb = Path()
+            if lanterns {
+                let r = 2.8
+                bulb.move(to: CGPoint(x: x, y: y - r))
+                bulb.addLine(to: CGPoint(x: x + r, y: y))
+                bulb.addLine(to: CGPoint(x: x, y: y + r))
+                bulb.addLine(to: CGPoint(x: x - r, y: y))
+                bulb.closeSubpath()
+            } else {
+                bulb.addEllipse(in: CGRect(x: x - 2.2, y: y - 2.2, width: 4.4, height: 4.4))
+            }
+            ctx.fill(bulb, with: .color(color.opacity(0.35 + 0.65 * twinkle)))
+        }
+    }
+
+    /// A well-mixed number from a seed: the same seed, the same number.
+    private static func hash(_ seed: UInt64) -> UInt64 {
+        var x = seed &+ 0x9e37_79b9_7f4a_7c15
+        x = (x ^ (x >> 30)) &* 0xbf58_476d_1ce4_e5b9
+        x = (x ^ (x >> 27)) &* 0x94d0_49bb_1331_11eb
+        return x ^ (x >> 31)
     }
 }
 

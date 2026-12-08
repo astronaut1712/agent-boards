@@ -97,6 +97,11 @@ impl Remembered {
     }
 }
 
+/// The theme the dashboard was left in (`c`): the web view and the notch app take it too.
+pub fn remembered_theme() -> themes::Theme {
+    Remembered::load().theme
+}
+
 pub fn run(opts: Options, interval: StdDuration, sort: Sort) -> Result<()> {
     theme::init();
     let remembered = Remembered::load();

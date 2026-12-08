@@ -36,7 +36,8 @@ use crate::collector::{Collector, Options, Snapshot};
 use crate::launch::Handoffs;
 use crate::model::{Agent, Status};
 use crate::send::{self, Pane};
-use crate::{answer, master, names, output, util};
+use crate::themes::Theme;
+use crate::{answer, master, names, output, tui, util};
 
 pub use tunnel::Tunnel;
 
@@ -103,6 +104,8 @@ struct Latest {
     snapshot: Option<Arc<Snapshot>>,
     /// The snapshot in the stream's shape, for `/agents.json`.
     stream: String,
+    /// The dashboard's theme as of the snapshot, which the page takes unless it has its own.
+    theme: Theme,
 }
 
 /// An agent's terminal as it was last read.
@@ -144,6 +147,10 @@ impl Shared {
         lock(&self.latest).snapshot.clone()
     }
 
+    fn theme(&self) -> Theme {
+        lock(&self.latest).theme
+    }
+
     fn caps(&self, req: &Request) -> api::Caps {
         api::Caps {
             screen: self.screen,
@@ -169,10 +176,13 @@ impl Shared {
     /// Serves this snapshot from now on, and hands the master's prompts to new agents that are
     /// up in it.
     fn publish(self: &Arc<Self>, snapshot: Arc<Snapshot>) {
-        let stream = output::stream_json(&snapshot);
+        // Read with each snapshot, so a `c` in the dashboard reaches the page at its next ask.
+        let theme = tui::remembered_theme();
+        let stream = output::stream_json(&snapshot, theme);
         *lock(&self.latest) = Latest {
             snapshot: Some(Arc::clone(&snapshot)),
             stream,
+            theme,
         };
         if lock(&self.handoffs).len() == 0 || self.handing.swap(true, Ordering::SeqCst) {
             return;
@@ -199,7 +209,7 @@ impl Shared {
         for a in s.agents.iter_mut().filter(|a| a.pid == pid) {
             a.label = label.clone();
         }
-        latest.stream = output::stream_json(&s);
+        latest.stream = output::stream_json(&s, latest.theme);
         latest.snapshot = Some(Arc::new(s));
     }
 }
@@ -307,6 +317,7 @@ pub fn start(cfg: Start) -> Result<Server> {
         latest: Mutex::new(Latest {
             snapshot: None,
             stream: String::from("{\"at\":0,\"agents\":[]}"),
+            theme: tui::remembered_theme(),
         }),
         sprites: api::sprites(),
         screen: cfg.screen,
@@ -847,7 +858,11 @@ fn route(req: &Request, shared: &Shared) -> Resp {
         "/agents.json" if !post => Resp::json(200, lock(&shared.latest).stream.clone()),
         "/api/state" if !post => Resp::json(
             200,
-            api::state(shared.snapshot().as_deref(), shared.caps(req)),
+            api::state(
+                shared.snapshot().as_deref(),
+                shared.caps(req),
+                shared.theme(),
+            ),
         ),
         "/api/sprites" if !post => Resp::json(200, shared.sprites.clone()),
         "/api/master" if post => ask_master(req, shared),

@@ -21,6 +21,7 @@ use crate::model::{Agent, AgentKind, Status, SubAgent};
 use crate::output::{self, StreamAgent};
 use crate::sprites;
 use crate::theme::{self, Rgb};
+use crate::themes::Theme;
 use crate::util;
 use crate::view::{self, Sort};
 
@@ -41,6 +42,8 @@ struct State<'a> {
     at: i64,
     #[serde(flatten)]
     caps: Caps,
+    /// The dashboard's theme (`c` there), which the page takes unless its own is chosen.
+    theme: Theme,
     agents: Vec<WebAgent<'a>>,
 }
 
@@ -127,11 +130,12 @@ fn sub(s: &SubAgent) -> Sub<'_> {
 }
 
 /// `/api/state`: the agents, in attention order, and what the page may do.
-pub fn state(snapshot: Option<&Snapshot>, caps: Caps) -> String {
+pub fn state(snapshot: Option<&Snapshot>, caps: Caps, theme: Theme) -> String {
     let Some(snapshot) = snapshot else {
         return json(&State {
             at: 0,
             caps,
+            theme,
             agents: Vec::new(),
         });
     };
@@ -140,6 +144,7 @@ pub fn state(snapshot: Option<&Snapshot>, caps: Caps) -> String {
     json(&State {
         at: snapshot.taken_at.timestamp(),
         caps,
+        theme,
         agents: agents.into_iter().map(|a| web_agent(a, SUBS)).collect(),
     })
 }

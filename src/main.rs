@@ -393,7 +393,9 @@ fn stream(opts: Options, interval: Duration) -> Result<()> {
         while let Ok(u) = updates.try_recv() {
             newer = Some(u);
         }
-        if let Err(e) = output::write_stream(&mut out, &snapshot, newer.as_ref()) {
+        // Read each time, so a `c` in the dashboard reaches the notch at its next line.
+        let theme = tui::remembered_theme();
+        if let Err(e) = output::write_stream(&mut out, &snapshot, newer.as_ref(), theme) {
             // The reader went away: that's how a stream ends.
             if e.kind() == std::io::ErrorKind::BrokenPipe {
                 return Ok(());
