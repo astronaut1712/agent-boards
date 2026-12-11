@@ -10,19 +10,21 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{Candidate, ProcCtx, assign_by_time, by_cwd};
+use crate::activity::{self, Log};
 use crate::guard;
 use crate::jsonl::{Follower, first_line};
 use crate::model::{
     SUBAGENT_LINGER_SECS, SUBAGENT_STALE_SECS, SessionInfo, SubAgent, ToolCall, Turn,
     sort_subagents,
 };
-use crate::util::{self, later, parse_ts, str_field};
+use crate::util::{self, describe_tool, later, parse_ts, str_field};
 
 pub struct Gemini {
     tmp: PathBuf,
@@ -57,10 +59,16 @@ struct State {
     /// Tool calls read since the guard last took them; a message rewritten with its result
     /// repeats its calls, and the guard knows them by id.
     tools: Vec<ToolCall>,
+    /// What it did lately, for the logs layout: written again from the messages when they
+    /// change, since a message can be rewritten with its calls' results.
+    log: Log,
+    log_stale: bool,
 }
 
 /// Tool calls a chat holds for the guard at most.
 const TOOLS: usize = 500;
+/// The latest messages the log is written from.
+const LOG_MESSAGES: usize = 60;
 
 #[derive(Clone)]
 struct Msg {
@@ -72,6 +80,18 @@ struct Msg {
     total_tokens: Option<u64>,
     has_tool_calls: bool,
     last_tool_ts: Option<DateTime<Utc>>,
+    calls: Vec<Call>,
+}
+
+/// A tool call of a message, as the log shows it.
+#[derive(Clone)]
+struct Call {
+    id: String,
+    /// As `util::describe_tool` has it.
+    desc: String,
+    ts: Option<DateTime<Utc>>,
+    /// How it ended, once it has: `success`, or `error` and `cancelled`.
+    ok: Option<bool>,
 }
 
 impl Gemini {
@@ -134,6 +154,7 @@ impl Gemini {
             };
             let mut info = state.info(path);
             info.tools = std::mem::take(&mut state.tools);
+            info.log = state.log();
             let sub_dir = state
                 .session_id
                 .as_ref()
@@ -275,6 +296,8 @@ impl Chat {
 
 impl State {
     fn apply(&mut self, v: &Value) {
+        // Any record may change the messages the log is written from.
+        self.log_stale = true;
         if let Some(target) = str_field(v, "$rewindTo") {
             match self.order.iter().position(|id| id == target) {
                 Some(i) => {
@@ -317,6 +340,7 @@ impl State {
     fn upsert(&mut self, m: &Value) {
         let Some(id) = str_field(m, "id") else { return };
         let tool_calls = m.get("toolCalls").and_then(Value::as_array);
+        let mut calls = Vec::new();
         for t in tool_calls.into_iter().flatten() {
             let call_id = str_field(t, "id").unwrap_or_default();
             let name = str_field(t, "name").unwrap_or("tool");
@@ -326,6 +350,16 @@ impl State {
                 .or_else(|| m.get("timestamp").and_then(parse_ts));
             self.tools
                 .push(guard::call(call_id, ts, name, t.get("args")));
+            calls.push(Call {
+                id: call_id.to_owned(),
+                desc: describe_tool(name, t.get("args")),
+                ts,
+                ok: match str_field(t, "status") {
+                    Some("success") => Some(true),
+                    Some("error" | "cancelled") => Some(false),
+                    _ => None,
+                },
+            });
         }
         if self.tools.len() > TOOLS {
             self.tools.drain(..self.tools.len() - TOOLS);
@@ -344,11 +378,43 @@ impl State {
                     .filter_map(|t| t.get("timestamp").and_then(parse_ts))
                     .max()
             }),
+            calls,
         };
         if !self.messages.contains_key(id) {
             self.order.push(id.to_owned());
         }
         self.messages.insert(id.to_owned(), msg);
+    }
+
+    /// The log, written again from the latest messages when they changed.
+    fn log(&mut self) -> Arc<[activity::Entry]> {
+        if self.log_stale {
+            let mut log = Log::default();
+            let start = self.order.len().saturating_sub(LOG_MESSAGES);
+            for m in self.order[start..]
+                .iter()
+                .filter_map(|id| self.messages.get(id))
+            {
+                let text = m.text.as_deref();
+                match m.kind.as_str() {
+                    "user" => text.into_iter().for_each(|t| log.prompt(m.ts, t)),
+                    "gemini" => {
+                        text.into_iter().for_each(|t| log.reply(m.ts, t));
+                        for c in &m.calls {
+                            match c.ok {
+                                Some(ok) => log.done(c.ts, &c.id, &c.desc, ok),
+                                None => log.tool(c.ts, &c.id, &c.desc),
+                            }
+                        }
+                    }
+                    "error" => text.into_iter().for_each(|t| log.error(m.ts, t)),
+                    _ => {}
+                }
+            }
+            self.log = log;
+            self.log_stale = false;
+        }
+        self.log.shared()
     }
 
     /// The first user message: a subagent's task.

@@ -1,3 +1,4 @@
+mod activity;
 mod ansi;
 mod answer;
 mod board;
@@ -14,6 +15,7 @@ mod jira;
 mod jsonl;
 mod lanes;
 mod launch;
+mod logs;
 mod master;
 mod masterview;
 mod mcp;

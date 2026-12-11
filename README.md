@@ -8,8 +8,9 @@ It works with Claude Code, Codex, Kiro, Gemini CLI and Antigravity (`agy`), and 
 agent CLIs as processes. Besides watching, it can:
 
 - show the agents as animated cards, in a lane for each status, at their desks in an office,
-  as a graph of providers and their sessions, on a timeline, or as a table, with what each one
-  is doing (thinking, which tool, waiting on you) and its sub-agents
+  as a graph of providers and their sessions, on a timeline, as a table, or side by side with
+  their logs running down, with what each one is doing (thinking, which tool, waiting on you)
+  and its sub-agents
 - chart each provider's token use over the last 24 hours, 7 days and 30 days
 - type a prompt into an agent that waits, answer its permission prompt, zoom into its
   terminal tab (scroll back, select and copy), jump to that tab, give an agent a name, or
@@ -225,25 +226,26 @@ agent-boards -s recent          # sort: attention (default), recent, agent, proj
 agent-boards -i 1000            # refresh every second (default: 1500 ms)
 ```
 
-Dashboard keys: `h` (or `?`) shows every key, and what the marks on screen mean, with the keys
-of the view it is pressed in first (the board, a zoomed tab, the web view, Jira). Arrows (or
-`j`, `k`, `l`) move between agents, `p` types a prompt for the selected agent, `m` asks the
+Dashboard keys: `?` shows every key, and what the marks on screen mean, with the keys of the
+view it is pressed in first (the board, a zoomed tab, the web view, Jira). Arrows (or `h`, `j`,
+`k`, `l`) move between agents, `p` types a prompt for the selected agent, `m` asks the
 master, `!` lists what the guard flagged, `z` (or space) zooms into the agent's tab (where
 typing writes a prompt to it), `o` jumps to that tab in its terminal, `e` gives the agent a
 name, `w` serves the web view and shows its QR code, `n` starts a new agent, `t` opens Jira,
-`v` (or `tab`) goes to the next layout (board, lanes, office, graph, timeline, table) and `V`
-(or `shift-tab`) to the one before, `1` to `6` pick one (the dashboard opens in the one it was
-left in), `enter` toggles the details pane, `s` cycles the sort, `f` cycles the agent filter,
-`a` switches the mascots and `A` goes back, `c` the theme and `C` back (see [Board](#board)),
-`r` refreshes now, `q` quits. The Jira view has keys of its own, listed in its footer (see
-[Jira](#jira-suggesting-and-assigning-tickets)).
+`v` (or `tab`) goes to the next layout (board, lanes, office, graph, timeline, table, logs) and
+`V` (or `shift-tab`) to the one before, `1` to `7` pick one (the dashboard opens in the one it
+was left in), `enter` toggles the details pane, `s` cycles the sort, `f` cycles the agent
+filter, `a` switches the mascots and `A` goes back, `c` the theme and `C` back (see
+[Board](#board)), `r` refreshes now, `q` quits. The Jira view has keys of its own, listed in
+its footer (see [Jira](#jira-suggesting-and-assigning-tickets)).
 
 The mouse works too: click an agent in any layout (a card, a tile in its lane, a desk, a row
-of the timeline or the table, a session or provider in the graph) to select it, and scroll to
-move the selection. Web links (`https://…`) in the details pane and
-in a zoomed tab are underlined, and a click opens them in the browser. In a zoomed tab, drag
-to select text and it is copied; elsewhere, while agent-boards has the mouse, hold `Shift`
-(`Option` in iTerm2) to select text in the terminal.
+of the timeline or the table, a session or provider in the graph, a column of the logs) to
+select it, and scroll to move the selection (in the logs, through the log under the pointer).
+Web links (`https://…`) in the details pane and in a zoomed tab are underlined, and a click
+opens them in the browser. In a zoomed tab, drag to select text and it is copied; elsewhere,
+while agent-boards has the mouse, hold `Shift` (`Option` in iTerm2) to select text in the
+terminal.
 
 The board uses 24-bit color when the terminal advertises it (`COLORTERM=truecolor`, iTerm2,
 WezTerm, Ghostty, kitty, VS Code, ...) and falls back to the 256-color palette otherwise.
@@ -274,8 +276,8 @@ long it has been at it. A card that needs your input pulses and its mascot shake
 agents show `✓` and their last reply. Idle mascots sleep, and a failed turn turns the card
 red. New agents fade in, a status change flashes the border, and an agent whose process
 exits fades out in gray for a few seconds. The bottom line of each card shows context usage
-and a CPU sparkline. `v` switches to the next layout: lanes, office, graph, timeline, and a
-compact table.
+and a CPU sparkline. `v` switches to the next layout: lanes, office, graph, timeline, a
+compact table, and the agents' logs.
 
 The mascots come in sets: `a` draws the agents with the next one and `A` with the one before,
 and the dashboard remembers the choice for next time.
@@ -474,6 +476,49 @@ agent works. A `▲` under the bar marks when the guard flagged something. The s
 logarithmic, so an agent started a minute ago and one started days ago both read: it reaches
 back to the oldest agent (an hour at least, 30 days at most), with ticks at 1m, 10m, 1h, 6h,
 1d, 3d, 7d and 30d.
+
+### Logs
+
+What each agent's session log says it did, as it happens: a column per agent, three or four side
+by side on a wide terminal, its log running down it the way its terminal would:
+
+```
+╭ ● api-server ────────────────────────── claude ╮╭ ◆ docs-site ───────────────────────────── kiro ╮
+│ 10:09 ≡ Read src/retry/part10.rs          ✓ 2s ││ 10:42 › write the getting started page from    │
+│ 10:10 ≡ Read src/retry/part11.rs          ✓ 2s ││         the README, and have it reviewed       │
+│ 10:11 • The retry test now waits on the mock   ││ 10:43 • I'll draft it from the README's        │
+│         instead of sleeping.                   ││         install and usage sections.            │
+│ 10:45 › add tests for the date parser,         ││       ≡ fs_read README.md                    ✓ │
+│         including leap years, and make sure    ││ 10:44 ± fs_write docs/start.md               ✓ │
+│         cargo test passes                      ││       ↳ reviewer: check docs/start.md for      │
+│ 10:46 • I'll read the parser first.            ││         broken links                           │
+│       ≡ Read src/date.rs                  ✓ 1s ││ 10:47 ↳ reviewer                             ✓ │
+│       ⌕ Grep src                          ✓ 1s ││ 10:50 $ execute_bash npx markdown-link-… ✕ 10s │
+│       ± Edit src/date.rs                  ✓ 1s ││ 10:51 ◆ approve: Run npm run build?            │
+│ 10:47 $ Bash cargo test date             ✕ 38s ││                                                │
+│ 10:48 • One test fails on 29 February: the     ││                                                │
+│         month table has 28 days for February   ││                                                │
+│         in every year. Fixing it.              ││                                                │
+│       ± Edit src/date.rs                  ✓ 2s ││                                                │
+│ 10:52 $ Bash cargo test                  ⠹ 21s ││                                                │
+╰ ↑ 11 ─────────────────────────── working · 21s ╯╰──────────────────────────────── needs you · 1m ╯
+```
+
+Each step on its own line, newest last: the prompts it was given (`›`), the tools it ran with
+their argument, how each went (`✓`, `✕`) and how long it took, or a spinner while it runs; what
+it said back (`•`), what it asked (`◆`), errors, and sub-agents starting and ending (`↳`). After
+the newest comes what it is at right now when its log doesn't say: thinking, or asking. A step
+just logged shows brighter for a moment, so new ones are seen coming in. When the column is
+full, the turn's prompt stays on top.
+
+Agents at work come first, then those that need you, are done, failed, idle; the latest to act
+first within each, and those whose log it can't read last. `←` and `→` (or `h` and `l`) go to
+the agents before and after, the columns moving along when there are more than fit; `↑` and `↓`
+(or `j` and `k`, the wheel, `pgup` and `pgdn` for ten steps) go back through the selected one's
+log and on again. `↑ 11` on a column's lower edge says how many earlier steps are out of view,
+`↓ 2 newer` how many later ones: gone back, the column holds still while new steps come in, and
+forward past the newest it follows them again. It reads the logs of Claude Code, Codex, Kiro and
+Gemini.
 
 ## Starting a new agent
 

@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::{Candidate, ProcCtx, assign_by_time, by_cwd};
+use crate::activity::Log;
 use crate::guard;
 use crate::jsonl::Follower;
 use crate::model::{
@@ -57,6 +58,8 @@ struct State {
     permission_mode: Option<String>,
     /// Tool calls logged since the guard last took them.
     tools: Vec<ToolCall>,
+    /// What it did lately, for the logs layout.
+    log: Log,
 }
 
 /// Tool calls a transcript holds for the guard at most; a first read of a long one has more.
@@ -313,6 +316,7 @@ fn build_info(
     let mut empty = State::default();
     let s = state.unwrap_or(&mut empty);
     let tools = std::mem::take(&mut s.tools);
+    let log = s.log.shared();
     let s = &*s;
     let mut turn = s.turn.clone();
     let mut turn_since = s.turn_since;
@@ -362,6 +366,7 @@ fn build_info(
         context_tokens: s.context_tokens,
         modes: s.permission_mode.iter().cloned().collect(),
         tools,
+        log,
         ..Default::default()
     }
 }
@@ -499,11 +504,14 @@ impl State {
                 had_result = true;
                 if let Some(id) = str_field(b, "tool_use_id") {
                     self.pending.retain(|(pending_id, _)| pending_id != id);
+                    let failed = b.get("is_error").and_then(Value::as_bool) == Some(true);
+                    self.log.ended(id, ts, !failed);
                 }
             }
         }
         match content_text(content) {
             Some(t) if t.trim_start().starts_with(INTERRUPTED) => {
+                self.log.error(ts, "interrupted");
                 self.turn = Turn::Idle;
                 self.turn_since = ts;
                 self.pending.clear();
@@ -512,6 +520,7 @@ impl State {
             Some(t) if is_local_echo(&t) => return,
             Some(t) if !had_result => {
                 // A new prompt starts a new turn.
+                self.log.prompt(ts, &t);
                 self.last_prompt = Some(t);
                 self.pending.clear();
             }
@@ -538,6 +547,7 @@ impl State {
         }
         if v.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true) {
             let text = content_text(&msg["content"]).unwrap_or_else(|| "API error".into());
+            self.log.error(ts, &text);
             self.turn = Turn::Failed(text);
             self.turn_since = ts;
             self.pending.clear();
@@ -552,13 +562,16 @@ impl State {
                 match str_field(b, "type") {
                     Some("text") => {
                         if let Some(t) = str_field(b, "text").filter(|t| !t.trim().is_empty()) {
+                            self.log.reply(ts, t);
                             self.last_reply = Some(t.to_owned());
                         }
                     }
                     Some("tool_use") => {
                         let id = str_field(b, "id").unwrap_or_default().to_owned();
                         let name = str_field(b, "name").unwrap_or("tool");
-                        self.pending.push((id, describe_tool(name, b.get("input"))));
+                        let desc = describe_tool(name, b.get("input"));
+                        self.log.tool(ts, &id, &desc);
+                        self.pending.push((id, desc));
                     }
                     _ => {}
                 }

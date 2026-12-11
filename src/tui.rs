@@ -42,7 +42,9 @@ use crate::tickets;
 use crate::usage::Usage;
 use crate::util;
 use crate::view::{self, Sort};
-use crate::{guardview, lanes, master, masterview, office, themes, timeline, update, webview};
+use crate::{
+    guardview, lanes, logs, master, masterview, office, themes, timeline, update, webview,
+};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPARK: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -244,19 +246,22 @@ enum Mode {
     /// How long each agent has run, and been in its status.
     Timeline,
     Table,
+    /// What each agent's log says it did lately.
+    Logs,
     /// Jira tickets, opened with `t`; not one of the layouts `v` goes through.
     Tickets,
 }
 
 impl Mode {
-    /// The layouts in the order `v` goes through them; `1` to `6` pick one.
-    const LAYOUTS: [Mode; 6] = [
+    /// The layouts in the order `v` goes through them; `1` to `7` pick one.
+    const LAYOUTS: [Mode; 7] = [
         Mode::Board,
         Mode::Lanes,
         Mode::Office,
         Mode::Graph,
         Mode::Timeline,
         Mode::Table,
+        Mode::Logs,
     ];
 
     /// The layout after this one (`delta` 1) or before it (-1).
@@ -276,6 +281,7 @@ impl Mode {
             Mode::Graph => "graph",
             Mode::Timeline => "timeline",
             Mode::Table => "table",
+            Mode::Logs => "logs",
             Mode::Tickets => "jira",
         }
     }
@@ -342,6 +348,11 @@ struct App {
     lane_scroll: lanes::Scroll,
     /// Agents scrolled out of view at the top of the timeline.
     timeline_scroll: usize,
+    /// Columns scrolled out of view on the left of the logs.
+    logs_scroll: usize,
+    /// How far back each agent's log is scrolled in the logs: the `seq` of the newest step
+    /// shown. Not there: the newest of all.
+    log_anchor: HashMap<u32, u64>,
     /// Agents a page of lanes or of the timeline shows, from the last frame.
     page: usize,
     /// Where each agent (or graph provider) was drawn in the last frame, for mouse clicks.
@@ -404,6 +415,8 @@ impl App {
             lanes: Vec::new(),
             lane_scroll: lanes::Scroll::default(),
             timeline_scroll: 0,
+            logs_scroll: 0,
+            log_anchor: HashMap::new(),
             page: 1,
             targets: Vec::new(),
             links: Vec::new(),
@@ -600,7 +613,7 @@ impl App {
                     (self.grid_cols * self.grid_rows) as isize,
                 ),
                 Mode::Lanes | Mode::Timeline => (1, self.page.max(1) as isize),
-                Mode::Graph | Mode::Table | Mode::Tickets => (1, 10),
+                Mode::Graph | Mode::Table | Mode::Logs | Mode::Tickets => (1, 10),
             };
             if self.mode == Mode::Tickets {
                 if self.tickets_key(key, wake) {
@@ -632,8 +645,8 @@ impl App {
                 KeyCode::Down | KeyCode::Char('j') => self.move_by(row),
                 KeyCode::Up | KeyCode::Char('k') => self.move_by(-row),
                 KeyCode::Right | KeyCode::Char('l') => self.move_side(1),
-                KeyCode::Left => self.move_side(-1),
-                KeyCode::Char('h') | KeyCode::Char('?') => {
+                KeyCode::Left | KeyCode::Char('h') => self.move_side(-1),
+                KeyCode::Char('?') => {
                     self.help = Some(Help::open(helpview::Context::Dashboard));
                 }
                 KeyCode::PageDown => self.move_by(page),
@@ -643,7 +656,7 @@ impl App {
                 KeyCode::Enter | KeyCode::Char('d') => self.details = !self.details,
                 KeyCode::Tab | KeyCode::Char('v') => self.set_layout(self.mode.step(1)),
                 KeyCode::BackTab | KeyCode::Char('V') => self.set_layout(self.mode.step(-1)),
-                KeyCode::Char(c @ '1'..='6') => {
+                KeyCode::Char(c @ '1'..='7') => {
                     let i = c as usize - '1' as usize;
                     self.set_layout(Mode::LAYOUTS[i]);
                 }
@@ -998,8 +1011,8 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => self.tickets.move_ticket(d, 1),
             KeyCode::Up | KeyCode::Char('k') => self.tickets.move_ticket(d, -1),
             KeyCode::Right | KeyCode::Char('l') => self.tickets.move_choice(d, 1),
-            KeyCode::Left => self.tickets.move_choice(d, -1),
-            KeyCode::Char('h') | KeyCode::Char('?') => {
+            KeyCode::Left | KeyCode::Char('h') => self.tickets.move_choice(d, -1),
+            KeyCode::Char('?') => {
                 self.help = Some(Help::open(helpview::Context::Jira));
             }
             KeyCode::Char('r') => {
@@ -1495,8 +1508,23 @@ impl App {
                     None => {}
                 }
             }
-            MouseEventKind::ScrollDown => self.move_by(step),
-            MouseEventKind::ScrollUp => self.move_by(-step),
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                let up = m.kind == MouseEventKind::ScrollUp;
+                // In the logs, the wheel goes through the log of the column under the pointer.
+                if self.mode == Mode::Logs {
+                    let under = self
+                        .targets
+                        .iter()
+                        .find(|(r, _)| r.contains((m.column, m.row).into()))
+                        .map(|(_, pick)| *pick);
+                    if let Some(Pick::Agent(pid)) = under {
+                        self.select_pid(pid);
+                    }
+                }
+                self.move_by(if up { -step } else { step });
+            }
+            MouseEventKind::ScrollLeft => self.move_side(-1),
+            MouseEventKind::ScrollRight => self.move_side(1),
             _ => {}
         }
     }
@@ -1525,21 +1553,13 @@ impl App {
 
     fn move_by(&mut self, delta: isize) {
         match self.mode {
-            // In the graph and the timeline, move in on-screen order (the graph's providers
-            // included) rather than sort order.
-            Mode::Graph | Mode::Timeline if !self.order.is_empty() => {
-                let here = match self.hub() {
-                    Some(k) => Some(Pick::Provider(k)),
-                    None => self.selected_pid.map(Pick::Agent),
-                };
-                let cur = here
-                    .and_then(|h| self.order.iter().position(|p| *p == h))
-                    .unwrap_or(0) as isize;
-                let next = (cur + delta).clamp(0, self.order.len() as isize - 1) as usize;
-                match self.order[next] {
-                    Pick::Provider(k) => self.select_hub(k),
-                    Pick::Agent(pid) => self.select_pid(pid),
-                }
+            // In the logs, up and down go through the selected agent's log; the first and the
+            // last are agents.
+            Mode::Logs if delta.abs() < FAR => self.log_step(delta),
+            // In the graph, the timeline and the logs, move in on-screen order (the graph's
+            // providers included) rather than sort order.
+            Mode::Graph | Mode::Timeline | Mode::Logs if !self.order.is_empty() => {
+                self.step_order(delta)
             }
             // In lanes, up and down stay in the lane.
             Mode::Lanes if !self.lanes.is_empty() => self.lane_step(delta),
@@ -1554,8 +1574,48 @@ impl App {
     fn move_side(&mut self, delta: isize) {
         if self.mode == Mode::Lanes && !self.lanes.is_empty() {
             self.lane_side(delta);
+        } else if self.mode == Mode::Logs && !self.order.is_empty() {
+            self.step_order(delta);
         } else {
             self.move_by(delta);
+        }
+    }
+
+    /// The agent (or graph provider) `delta` places along in on-screen order.
+    fn step_order(&mut self, delta: isize) {
+        let here = match self.hub() {
+            Some(k) => Some(Pick::Provider(k)),
+            None => self.selected_pid.map(Pick::Agent),
+        };
+        let cur = here
+            .and_then(|h| self.order.iter().position(|p| *p == h))
+            .unwrap_or(0) as isize;
+        let next = (cur + delta).clamp(0, self.order.len() as isize - 1) as usize;
+        match self.order[next] {
+            Pick::Provider(k) => self.select_hub(k),
+            Pick::Agent(pid) => self.select_pid(pid),
+        }
+    }
+
+    /// In the logs, back through the selected agent's log (`delta` below 0) or forward again;
+    /// past the newest it follows new steps as they come.
+    fn log_step(&mut self, delta: isize) {
+        let Some(a) = self.selected() else { return };
+        let pid = a.pid;
+        let log = match &a.session {
+            Some(s) if !s.log.is_empty() => std::sync::Arc::clone(&s.log),
+            _ => return,
+        };
+        let newest = log.len() - 1;
+        let at = match self.log_anchor.get(&pid) {
+            Some(seq) => log.iter().rposition(|e| e.seq <= *seq).unwrap_or(0),
+            None => newest,
+        };
+        let next = (at as isize + delta).clamp(0, newest as isize) as usize;
+        if next == newest {
+            self.log_anchor.remove(&pid);
+        } else {
+            self.log_anchor.insert(pid, log[next].seq);
         }
     }
 
@@ -1629,6 +1689,7 @@ impl App {
             Mode::Graph => 14,
             Mode::Timeline => timeline::MIN_HEIGHT,
             Mode::Table => (self.view.len() as u16).clamp(1, 5) + 3,
+            Mode::Logs => logs::MIN_HEIGHT,
             Mode::Tickets => 0,
         };
         // The Jira view shows its own details.
@@ -1705,6 +1766,7 @@ impl App {
             Mode::Graph => self.draw_graph(f, body, t),
             Mode::Timeline => self.draw_timeline(f, body, t),
             Mode::Table => self.draw_table(f, body, t),
+            Mode::Logs => self.draw_logs(f, body, t),
             Mode::Tickets => {
                 tickets::draw(f.buffer_mut(), body, &self.dispatcher, &self.tickets, t)
             }
@@ -1981,6 +2043,36 @@ impl App {
         self.targets = drawn.targets;
         self.order = drawn.order.into_iter().map(Pick::Agent).collect();
         self.page = drawn.page;
+    }
+
+    fn draw_logs(&mut self, f: &mut Frame, area: Rect, t: f64) {
+        self.order.clear();
+        let Some(snapshot) = &self.snapshot else {
+            scanning(f, area, t);
+            return;
+        };
+        if self.view.is_empty() {
+            board::draw_empty(f.buffer_mut(), area, t);
+            return;
+        }
+        let now = snapshot.taken_at.max(Utc::now());
+        // Agents that are gone don't keep where they were scrolled to.
+        let here: HashSet<u32> = snapshot.agents.iter().map(|a| a.pid).collect();
+        self.log_anchor.retain(|pid, _| here.contains(pid));
+        let mut scroll = self.logs_scroll;
+        let nodes = self.nodes();
+        let drawn = logs::draw(
+            f.buffer_mut(),
+            area,
+            &nodes,
+            &self.log_anchor,
+            &mut scroll,
+            t,
+            now,
+        );
+        self.logs_scroll = scroll;
+        self.targets = drawn.targets;
+        self.order = drawn.order.into_iter().map(Pick::Agent).collect();
     }
 
     /// Under the board: a lane of recent activity per agent, a feed of changes, and today's
@@ -2826,7 +2918,7 @@ impl App {
             let spans = vec![
                 key("q"),
                 text("quit"),
-                key("h"),
+                key("?"),
                 text("help"),
                 key("↑↓"),
                 text("ticket"),
@@ -2850,13 +2942,19 @@ impl App {
         }
         let filter = self.filter.map(|k| k.label()).unwrap_or("all");
         let other = self.mode.step(1).label();
+        // In the logs, left and right go to another agent, up and down through its log.
+        let (arrows, moves) = if self.mode == Mode::Logs {
+            ("←→ ↑↓", "agent, its log")
+        } else {
+            ("←↑↓→", "select")
+        };
         let spans = vec![
             key("q"),
             text("quit"),
-            key("h"),
+            key("?"),
             text("help"),
-            key("←↑↓→"),
-            text("select"),
+            key(arrows),
+            text(moves),
             key("p"),
             text("prompt"),
             key("m"),

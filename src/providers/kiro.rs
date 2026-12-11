@@ -16,6 +16,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 
 use super::ProcCtx;
+use crate::activity;
 use crate::guard;
 use crate::jsonl::Follower;
 use crate::model::{
@@ -91,6 +92,8 @@ struct State {
     subs: Vec<KiroSub>,
     /// Tool calls logged since the guard last took them.
     tools: Vec<ToolCall>,
+    /// What it did lately, for the logs layout.
+    log: activity::Log,
 }
 
 impl Kiro {
@@ -180,6 +183,7 @@ impl Kiro {
             }
         }
         let mut tools = std::mem::take(&mut log.state.tools);
+        let entries = log.state.log.shared();
         let s = &log.state;
 
         let mut turn = s.turn.clone();
@@ -211,6 +215,7 @@ impl Kiro {
             credits: (s.credits > 0.0).then_some(s.credits),
             subagents,
             tools,
+            log: entries,
             ..Default::default()
         }
     }
@@ -267,14 +272,20 @@ impl State {
                     if self.subs.len() > 64 {
                         self.subs.drain(..self.subs.len() - 64);
                     }
+                    let name = str_field(p, "subAgentName").unwrap_or("sub-agent");
+                    let task = str_field(p, "explanation").or_else(|| str_field(p, "prompt"));
+                    self.log.sub(
+                        ts,
+                        None,
+                        &match task {
+                            Some(t) => format!("{name}: {t}"),
+                            None => name.to_owned(),
+                        },
+                    );
                     self.subs.push(KiroSub {
                         id: id.to_owned(),
-                        name: str_field(p, "subAgentName")
-                            .unwrap_or("sub-agent")
-                            .to_owned(),
-                        task: str_field(p, "explanation")
-                            .or_else(|| str_field(p, "prompt"))
-                            .map(str::to_owned),
+                        name: name.to_owned(),
+                        task: task.map(str::to_owned),
                         started: ts,
                         done: None,
                         ok: true,
@@ -287,6 +298,7 @@ impl State {
                 {
                     sub.done = ts.or_else(|| Some(Utc::now()));
                     sub.ok = str_field(p, "status").is_none_or(|s| s == "success");
+                    self.log.sub(ts, Some(sub.ok), &sub.name);
                 }
             }
             Some("turn_start") => {
@@ -299,6 +311,9 @@ impl State {
             }
             Some("turn_end") => {
                 let failed = self.turn_failed || str_field(p, "stopReason") == Some("error");
+                if failed {
+                    self.log.error(ts, "turn ended with an error");
+                }
                 self.turn = if failed {
                     Turn::Failed("turn ended with an error".into())
                 } else {
@@ -317,13 +332,18 @@ impl State {
                         .or_else(|| str_field(p, "title"))
                         .unwrap_or("tool");
                     keep(&mut self.tools, guard::call(&id, ts, name, p.get("args")));
-                    self.pending.push((id, describe_tool(name, p.get("args"))));
+                    let desc = describe_tool(name, p.get("args"));
+                    self.log.tool(ts, &id, &desc);
+                    self.pending.push((id, desc));
                 }
                 self.sync(ts);
             }
             Some("tool_result") => {
                 if let Some(id) = str_field(p, "toolCallId") {
                     self.pending.retain(|(pid, _)| pid != id);
+                    let ok = p.get("success").and_then(Value::as_bool) != Some(false)
+                        && str_field(p, "status") != Some("failed");
+                    self.log.ended(id, ts, ok);
                 }
                 self.sync(ts);
             }
@@ -334,10 +354,12 @@ impl State {
                 } else {
                     kind
                 };
-                self.interaction = Some(match str_field(p, "question") {
+                let what = match str_field(p, "question") {
                     Some(q) => format!("{kind}: {}", util::one_line(q, 100)),
                     None => kind.to_owned(),
-                });
+                };
+                self.log.asks(ts, &what);
+                self.interaction = Some(what);
                 self.sync(ts);
             }
             Some("interaction_resolved") => {
@@ -346,6 +368,7 @@ impl State {
             }
             Some("user") => {
                 if let Some(c) = str_field(p, "content") {
+                    self.log.prompt(ts, c);
                     self.last_prompt = Some(c.to_owned());
                 }
             }
@@ -356,6 +379,7 @@ impl State {
                 if str_field(p, "operationType") != Some("Reasoning")
                     && let Some(c) = str_field(p, "content")
                 {
+                    self.log.reply(ts, c);
                     self.last_reply = Some(c.to_owned());
                 }
             }

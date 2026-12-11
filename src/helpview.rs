@@ -44,13 +44,14 @@ fn sections(first: Context) -> Vec<Section> {
             title: "Dashboard: every layout",
             of: Some(Context::Dashboard),
             rows: vec![
-                Key("←↑↓→ j k l", "select an agent (lanes: ←→ another lane)"),
+                Key("←↑↓→ h j k l", "select an agent (lanes: ←→ another lane)"),
+                Key("↑ ↓ j k", "logs: back through its log, and on"),
                 Key("pgup pgdn", "a page of agents"),
                 Key("g G home end", "the first, the last"),
                 Key("enter d", "details pane on or off"),
                 Key("v tab", "the next layout, remembered"),
                 Key("V shift-tab", "the layout before"),
-                Key("1 … 6", "board lanes office graph timeline table"),
+                Key("1 … 7", "board lanes office graph timeline table logs"),
                 Key("z space", "zoom into its terminal tab"),
                 Key("o", "go to its tab, or to its session in VS Code"),
                 Key("p", "type a prompt into it"),
@@ -65,7 +66,7 @@ fn sections(first: Context) -> Vec<Section> {
                 Key("a A", "the next mascots, or back"),
                 Key("c C", "the next theme, or back"),
                 Key("r", "read everything again now"),
-                Key("h ?", "these keys"),
+                Key("?", "these keys"),
                 Key("q esc", "quit"),
             ],
         },
@@ -104,7 +105,7 @@ fn sections(first: Context) -> Vec<Section> {
             of: Some(Context::Jira),
             rows: vec![
                 Key("↑↓ j k", "a ticket"),
-                Key("←→ l", "who gets it"),
+                Key("←→ h l", "who gets it"),
                 Key("enter", "hand it over"),
                 Key("f", "filters"),
                 Key("a", "autopilot on or off"),
@@ -118,7 +119,8 @@ fn sections(first: Context) -> Vec<Section> {
             of: None,
             rows: vec![
                 Key("click", "select an agent, open a link"),
-                Key("wheel", "move the selection"),
+                Key("wheel", "move the selection (logs: through its log)"),
+                Key("wheel ←→", "as ← and →"),
                 Key("shift-drag", "select text outside a zoomed tab"),
             ],
         },
@@ -212,11 +214,7 @@ impl Help {
     pub fn key(&mut self, key: KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Esc
-            | KeyCode::Enter
-            | KeyCode::Char('q')
-            | KeyCode::Char('h')
-            | KeyCode::Char('?') => return true,
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('?') => return true,
             KeyCode::Char('c') if ctrl => return true,
             KeyCode::Down | KeyCode::Char('j') => self.scroll_by(1),
             KeyCode::Up | KeyCode::Char('k') => self.scroll_by(-1),

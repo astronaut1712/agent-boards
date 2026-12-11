@@ -14,6 +14,7 @@ use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
 use serde_json::Value;
 
 use super::{Candidate, ProcCtx, assign_by_time, by_cwd};
+use crate::activity::Log;
 use crate::guard;
 use crate::jsonl::{Follower, first_line};
 use crate::model::{
@@ -69,6 +70,8 @@ struct State {
     sandbox: Option<String>,
     /// Tool calls logged since the guard last took them.
     tools: Vec<ToolCall>,
+    /// What it did lately, for the logs layout.
+    log: Log,
     /// The rollout has `item_completed` records for commands, file changes and MCP calls;
     /// the raw function calls then only repeat them.
     structured: bool,
@@ -203,6 +206,7 @@ impl Codex {
             };
             let mut info = s.info(path, title);
             info.tools = std::mem::take(&mut s.tools);
+            info.log = s.log.shared();
             if servers.iter().any(|p| p.pid == *pid) {
                 info.cwd = s.cwd.clone();
             }
@@ -420,13 +424,19 @@ impl State {
             }
             Some("task_complete" | "turn_complete") => {
                 if let Some(m) = str_field(p, "last_agent_message") {
+                    self.log.reply(ts, m);
                     self.last_reply = Some(m.to_owned());
                 }
                 self.finish(ts);
             }
-            Some("turn_aborted") => self.finish(ts),
+            Some("turn_aborted") => {
+                self.log.error(ts, "interrupted");
+                self.finish(ts);
+            }
             Some("error") => {
-                self.turn = Turn::Failed(str_field(p, "message").unwrap_or("error").to_owned());
+                let message = str_field(p, "message").unwrap_or("error");
+                self.log.error(ts, message);
+                self.turn = Turn::Failed(message.to_owned());
                 self.turn_since = ts;
                 self.pending.clear();
             }
@@ -435,6 +445,7 @@ impl State {
                     .get("command")
                     .map(|c| describe_tool("approve", Some(&serde_json::json!({ "command": c }))))
                     .unwrap_or_else(|| "approval".into());
+                self.log.asks(ts, &what);
                 self.turn = Turn::Input(what);
                 self.turn_since = ts;
                 // What waits for approval hasn't run yet: the guard sees it first.
@@ -454,16 +465,19 @@ impl State {
                 }
             }
             Some("request_user_input" | "elicitation_request") => {
+                self.log.asks(ts, "a question");
                 self.turn = Turn::Input("question".into());
                 self.turn_since = ts;
             }
             Some("user_message") => {
                 if let Some(m) = str_field(p, "message") {
+                    self.log.prompt(ts, m);
                     self.last_prompt = Some(m.to_owned());
                 }
             }
             Some("agent_message") => {
                 if let Some(m) = str_field(p, "message") {
+                    self.log.reply(ts, m);
                     self.last_reply = Some(m.to_owned());
                 }
             }
@@ -495,8 +509,18 @@ impl State {
                 let item = &p["item"];
                 let text = content_text(&item["content"]);
                 match str_field(item, "type") {
-                    Some("UserMessage") => self.last_prompt = text.or(self.last_prompt.take()),
-                    Some("AgentMessage") => self.last_reply = text.or(self.last_reply.take()),
+                    Some("UserMessage") => {
+                        if let Some(t) = &text {
+                            self.log.prompt(ts, t);
+                        }
+                        self.last_prompt = text.or(self.last_prompt.take());
+                    }
+                    Some("AgentMessage") => {
+                        if let Some(t) = &text {
+                            self.log.reply(ts, t);
+                        }
+                        self.last_reply = text.or(self.last_reply.take());
+                    }
                     Some(kind @ ("CommandExecution" | "FileChange" | "McpToolCall")) => {
                         self.structured = true;
                         self.on_completed(kind, item, ts);
@@ -522,7 +546,20 @@ impl State {
                 if !self.structured && name != "exec" {
                     self.keep(guard::call(&id, ts, name, args));
                 }
-                self.pending.push((id, describe_tool(name, args)));
+                let desc = match (name, args) {
+                    // A patch reads better as the files it changes.
+                    ("apply_patch", Some(Value::String(patch)))
+                        if !guard::patch_paths(patch).is_empty() =>
+                    {
+                        let files = guard::patch_paths(patch).join(" ");
+                        format!("apply_patch: {}", util::one_line(&files, 100))
+                    }
+                    _ => describe_tool(name, args),
+                };
+                if !(self.structured && name == "exec") {
+                    self.log.tool(ts, &id, &desc);
+                }
+                self.pending.push((id, desc));
                 if !matches!(self.turn, Turn::Input(_)) {
                     self.in_flight(ts);
                 }
@@ -532,6 +569,7 @@ impl State {
             ) => {
                 if let Some(id) = str_field(p, "call_id") {
                     self.pending.retain(|(pid, _)| pid != id);
+                    self.log.ended(id, ts, output_ok(p));
                 }
                 self.in_flight(ts);
             }
@@ -602,8 +640,41 @@ impl State {
                 call
             }
         };
+        // Logged once done, so with how it went.
+        let arg = call.command.clone().unwrap_or_else(|| call.paths.join(" "));
+        let desc = describe_tool(&call.name, Some(&serde_json::json!({ "command": arg })));
+        self.log.done(ts, id, &desc, went_well(item));
         self.keep(call);
     }
+}
+
+/// Whether a tool call's output says it went well: a shell command's has its exit code, as
+/// JSON (`metadata.exit_code`) or as text (`Exit code: 1`). What says nothing went well.
+fn output_ok(p: &Value) -> bool {
+    let Some(text) = p.get("output").and_then(Value::as_str) else {
+        return true;
+    };
+    if let Ok(v) = serde_json::from_str::<Value>(text)
+        && let Some(code) = v["metadata"]["exit_code"].as_i64()
+    {
+        return code == 0;
+    }
+    text.strip_prefix("Exit code: ")
+        .and_then(|rest| rest.split_whitespace().next()?.parse::<i64>().ok())
+        .is_none_or(|code| code == 0)
+}
+
+/// Whether a completed item went well, as far as it says: its exit code, or its status.
+fn went_well(item: &Value) -> bool {
+    let code = item
+        .get("exitCode")
+        .or_else(|| item.get("exit_code"))
+        .and_then(Value::as_i64);
+    code.is_none_or(|c| c == 0)
+        && !matches!(
+            str_field(item, "status"),
+            Some("failed" | "error" | "declined")
+        )
 }
 
 /// The sandbox in a turn context: `{"type": "danger-full-access"}`, or the name alone.

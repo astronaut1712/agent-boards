@@ -985,7 +985,7 @@ fn mcp_name(name: &str) -> Option<(String, String)> {
 }
 
 /// The files of an `apply_patch` patch.
-fn patch_paths(patch: &str) -> Vec<String> {
+pub fn patch_paths(patch: &str) -> Vec<String> {
     patch
         .lines()
         .filter_map(|l| {

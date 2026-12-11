@@ -1,9 +1,11 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
+use crate::activity;
 pub use crate::editor::Editor;
 pub use crate::guard::Finding;
 
@@ -210,6 +212,9 @@ pub struct SessionInfo {
     /// Tool calls logged since the previous snapshot, for the guard.
     #[serde(skip)]
     pub tools: Vec<ToolCall>,
+    /// What it did lately, oldest first, for the logs layout.
+    #[serde(skip)]
+    pub log: Arc<[activity::Entry]>,
 }
 
 /// A tool call as an agent's log records it: what the guard checks.

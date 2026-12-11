@@ -135,7 +135,7 @@ impl Web {
             KeyCode::Esc | KeyCode::Char('w') | KeyCode::Char('q') => Outcome::Hide,
             KeyCode::Char('c') if ctrl => Outcome::Hide,
             KeyCode::Char('x') => Outcome::Stop,
-            KeyCode::Char('h') | KeyCode::Char('?') => Outcome::Help,
+            KeyCode::Char('?') => Outcome::Help,
             KeyCode::Char('t') => self.toggle_tunnel(),
             KeyCode::Char('o') => match util::open_url(self.server.local()) {
                 Ok(()) => Outcome::Say("opened the page in the browser".into(), false),
