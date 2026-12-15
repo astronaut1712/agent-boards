@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0b0d14">
+<meta name="apple-mobile-web-app-title" content="agent-boards">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <title>agent-boards</title>
 <style>
 :root {
@@ -253,10 +258,10 @@ main { max-width: calc(1440px + 2 * var(--edge)); margin: 0 auto; padding: 16px 
 @keyframes av-drip { 0% { transform: translateY(-4px); opacity: 0; } 30% { opacity: 1; } 100% { transform: translateY(10px); opacity: 0; } }
 @keyframes av-beat { 0%, 100% { transform: scale(.85); } 15% { transform: scale(1.1); } 30% { transform: scale(.9); } 45% { transform: scale(1.05); } }
 
-/* Choosing the look: the theme, then the avatars */
+/* Settings: notifications, the theme, the avatars; over the notices while open */
 .tools { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .lookmenu {
-  position: fixed; z-index: 8; right: max(var(--edge), env(safe-area-inset-right)); width: min(360px, calc(100vw - 2 * var(--edge)));
+  position: fixed; z-index: 12; right: max(var(--edge), env(safe-area-inset-right)); width: min(360px, calc(100vw - 2 * var(--edge)));
   overflow-y: auto; overscroll-behavior: contain;
   padding: 8px; border-radius: 16px; background: var(--card); border: 1px solid var(--hair2); box-shadow: 0 12px 32px rgba(0, 0, 0, .4);
   animation: rise .2s var(--ease);
@@ -274,6 +279,12 @@ main { max-width: calc(1440px + 2 * var(--edge)); margin: 0 auto; padding: 16px 
 .avopt .row4 { display: flex; gap: 4px; }
 .avopt b { flex: 1; font-size: 14px; font-weight: 500; }
 .avopt .muted { font-size: 13px; }
+/* A setting that is on or off, with a word under it on what it does or why it can't. */
+.avopt .optext { flex: 1; min-width: 0; }
+.avopt .optext small { display: block; font-size: 12px; line-height: 16px; color: var(--text3); }
+.avopt > .ic:first-child { color: var(--text2); }
+.avopt[aria-disabled="true"] { cursor: default; }
+.avopt[aria-disabled="true"] b { color: var(--text3); }
 .themes { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; margin-top: 2px; }
 .thopt {
   appearance: none; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px 2px; border: 0; border-radius: 8px;
@@ -700,6 +711,27 @@ button.chip.on { color: var(--text); border-color: rgba(var(--ink), .28); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Notices: what an agent just did that is worth a look, over everything else: at the top on a
+   phone (the bottom is where a prompt is typed), at the bottom right on a wider screen. Newest
+   nearest the edge. */
+.toasts {
+  position: fixed; z-index: 11; left: max(var(--edge), env(safe-area-inset-left)); right: max(var(--edge), env(safe-area-inset-right));
+  top: calc(var(--below, env(safe-area-inset-top)) + 8px); display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+}
+@media (min-width: 760px) { .toasts { top: auto; bottom: 24px; left: auto; width: 380px; flex-direction: column-reverse; } }
+.toast {
+  pointer-events: auto; display: flex; align-items: flex-start; gap: 12px; padding: 12px 8px 12px 16px; border-radius: 12px; cursor: pointer;
+  background: var(--raised); border: 1px solid var(--hair2); box-shadow: 0 12px 32px rgba(0, 0, 0, .45); animation: toast-in .25s var(--ease);
+}
+.toast.st-input { border-color: rgba(226, 122, 169, .5); }
+.toast > .lamp { margin-top: 6px; }
+.toast .tt { min-width: 0; flex: 1; }
+.toast .tt b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; line-height: 20px; font-weight: 600; }
+.toast .tt span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 18px; color: var(--text2); }
+.toast .x { width: 28px; height: 28px; border: 0; }
+@keyframes toast-in { from { opacity: 0; transform: translateY(-8px); } }
+@media (min-width: 760px) { @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } } }
 </style>
 </head>
 <body>
@@ -716,13 +748,14 @@ button.chip.on { color: var(--text); border-color: rgba(var(--ink), .28); }
         <button type="button" role="tab" data-view="timeline" data-icon="timeline" title="Timeline" aria-label="Timeline"><span>Timeline</span></button>
       </div>
       <button type="button" id="masterbtn" class="iconbtn" title="Ask the master" aria-label="Ask the master" data-icon="chat" hidden></button>
-      <button type="button" id="lookbtn" class="iconbtn" title="Look" aria-label="Choose the theme and the avatars" aria-haspopup="menu" data-icon="palette"></button>
+      <button type="button" id="lookbtn" class="iconbtn" title="Settings" aria-label="Notifications, theme and avatars" aria-haspopup="menu" data-icon="sliders"></button>
       <button type="button" id="signout" class="iconbtn" title="Sign out" aria-label="Sign out" data-icon="logout" hidden></button>
     </div>
   </div>
   <div id="counts" class="counts"></div>
 </header>
-<div id="lookmenu" class="lookmenu" role="menu" aria-label="Look" hidden></div>
+<div id="lookmenu" class="lookmenu" role="menu" aria-label="Settings" hidden></div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
 <div id="notice" class="notice" role="alert" hidden></div>
 <main>
   <section id="cards" class="cards" aria-label="Agents"></section>
@@ -815,6 +848,10 @@ button.chip.on { color: var(--text); border-color: rgba(var(--ink), .28); }
     logout: ["M6.25 13.75h-2.5c-.85 0-1.5-.65-1.5-1.5v-8.5c0-.85.65-1.5 1.5-1.5h2.5", "M10.25 11.25 13.5 8l-3.25-3.25", "M13.5 8H6"],
     smile: ["M8 1.75a6.25 6.25 0 1 0 0 12.5 6.25 6.25 0 0 0 0-12.5z", "M5.4 9.4c.6.95 1.5 1.45 2.6 1.45s2-.5 2.6-1.45", "M6 6.3h.01", "M10 6.3h.01"],
     palette: ["M8 1.75c-3.5 0-6.25 2.6-6.25 6 0 3.45 2.75 6.5 6.1 6.5 1 0 1.5-.6 1.5-1.35 0-.85-.7-1.2-.7-2.05 0-.8.65-1.35 1.45-1.35h1.6c1.7 0 2.55-1.2 2.55-2.6 0-2.9-2.8-5.15-6.25-5.15z", "M5 8.25h.01", "M5.75 5.25h.01", "M8.75 4.25h.01", "M11.25 5.75h.01"],
+    sliders: ["M2.25 4.5h5.5", "M10.75 4.5h3", "M9.25 3v3", "M2.25 8h2.5", "M7.75 8h6", "M6.25 6.5v3", "M2.25 11.5h7.5", "M12.75 11.5h1", "M11.25 10v3"],
+    bell: ["M4 11.5V7.25a4 4 0 0 1 8 0v4.25l1.25 1.25H2.75z", "M6.5 14.25a1.6 1.6 0 0 0 3 0"],
+    phone: ["M5 1.75h6c.7 0 1.25.55 1.25 1.25v10c0 .7-.55 1.25-1.25 1.25H5c-.7 0-1.25-.55-1.25-1.25V3c0-.7.55-1.25 1.25-1.25z", "M7 12h2"],
+    refresh: ["M13.25 8a5.25 5.25 0 1 1-1.55-3.7", "M12.25 1.75v3h-3"],
     up: ["M8 13V3.5", "M4 7.25 8 3.25l4 4"],
     down: ["M8 3v9.5", "M4 8.75l4 4 4-4"],
     chat: ["M3.25 2.75h9.5c.85 0 1.5.65 1.5 1.5v5.5c0 .85-.65 1.5-1.5 1.5H8.5l-3.25 2.5v-2.5h-2c-.85 0-1.5-.65-1.5-1.5v-5.5c0-.85.65-1.5 1.5-1.5z", "M5 6h6", "M5 8.25h3.5"],
@@ -1180,11 +1217,23 @@ button.chip.on { color: var(--text); border-color: rgba(var(--ink), .28); }
     return el;
   }
 
-  // The look: the theme first, then the avatars.
+  // Settings: notifications, then the theme, then the avatars.
   function lookMenu() {
     const menu = $("lookmenu");
     if (!menu.hidden) { menu.hidden = true; return; }
     menu.textContent = "";
+    menu.append(h("h3", {text: "Notifications"}));
+    const why = pushWhy();
+    for (const [id, ic, name, note] of [
+      ["page", "bell", "In this page", "When an agent needs you, finishes or fails"],
+      ["push", "phone", "Push to this device", why || "Also with the page closed or the phone locked"],
+      ["off", "x", "Off", null],
+    ]) {
+      const off = id === "push" && why !== null && notify !== "push";
+      menu.append(h("button", {type: "button", class: "avopt", role: "menuitemradio", "aria-checked": String(notify === id), "aria-disabled": off ? "true" : null,
+        on: {click: async () => { if (off) return; menu.hidden = true; await setNotify(id); }}},
+        icon(ic), h("span", {class: "optext"}, h("b", {text: name}), note ? h("small", {text: note}) : null), notify === id ? icon("check") : null));
+    }
     const dash = dashTheme();
     menu.append(h("h3", {text: "Theme"}),
       h("button", {type: "button", class: "avopt", role: "menuitemradio", "aria-checked": String(!PICK),
@@ -1202,6 +1251,10 @@ button.chip.on { color: var(--text); border-color: rgba(var(--ink), .28); }
       menu.append(h("button", {type: "button", class: "avopt", role: "menuitemradio", "aria-checked": String(s.id === AVSET),
         on: {click: () => { setAvatars(s.id); menu.hidden = true; }}}, faces, h("b", {text: s.name}), s.id === AVSET ? icon("check") : null));
     }
+    // An app on the Home Screen has no reload button of its own.
+    menu.append(h("h3", {text: "This page"}),
+      h("button", {type: "button", class: "avopt", role: "menuitem", on: {click: () => location.reload()}},
+        icon("refresh"), h("span", {class: "optext"}, h("b", {text: "Reload"}), h("small", {text: "agent-boards " + (version || "")}))));
     // Under the header, scrolling when the screen is short.
     const top = Math.round(document.querySelector(".top").getBoundingClientRect().bottom + 8);
     menu.style.top = top + "px";
@@ -1349,6 +1402,223 @@ button.chip.on { color: var(--text); border-color: rgba(var(--ink), .28); }
   const tag = (a) => h("span", {class: "tag st-" + a.status}, lamp(), cap(LABEL[a.status] || a.status));
   const worst = (a) => ((a.guard || []).some((f) => f.level === "alert") ? "alert" : "warn");
 
+  // ---- Notices: an agent needs you, finished its turn or failed; the guard raised an alert ----
+
+  // As the notch tells them, from one ask to the next. "page": a notice in the page; "push":
+  // also pushed to this device while the page isn't in front, even with it closed or the phone
+  // locked; "off".
+  const NOTIFY = ["page", "push", "off"];
+  let notify = NOTIFY.includes(load("ab-notify")) ? load("ab-notify") : "page";
+  // This device's id at the server while pushes are on: the page says it watches with it.
+  let pushId = load("ab-push-id") || "";
+  // How long a notice stays while the page is in front; one that needs you, until it no longer does.
+  const STAY = {waiting: 8000, failed: 15000, guard: 15000, note: 6000};
+  // What the agents were at the last ask, the guard findings already told, and the notices up.
+  let before = null;
+  const told = new Set();
+  const up = new Map();
+
+  function notices(agents) {
+    const now = new Map(agents.map((a) => [a.pid, a]));
+    const fresh = [];
+    if (before) {
+      for (const a of agents) {
+        const was = before.get(a.pid);
+        if (!was || was.status === a.status) continue;
+        if (a.status === "input") fresh.push({a, kind: "input", title: nameOf(a) + " needs you", body: a.what});
+        else if (a.status === "waiting" && was.status === "working") fresh.push({a, kind: "waiting", title: nameOf(a) + " finished", body: a.what});
+        else if (a.status === "failed") fresh.push({a, kind: "failed", title: nameOf(a) + " failed", body: a.what});
+      }
+      // An alert the guard just raised: a risky command, a secret, a file outside its folder.
+      const alerts = agents.flatMap((a) => (a.guard || []).filter((f) => f.level === "alert" && !told.has(f.id)).map((f) => ({a, f})));
+      if (alerts.length) {
+        const {a, f} = alerts[0];
+        const more = alerts.length > 1 ? " (+" + (alerts.length - 1) + ")" : "";
+        fresh.push({a, kind: "guard", title: nameOf(a) + ": " + (f.why || "flagged") + more, body: f.what});
+      }
+    }
+    for (const a of agents) for (const f of a.guard || []) told.add(f.id);
+    // A notice that it needs you goes once it no longer does; one of an agent that is gone, too.
+    for (const [key, t] of up) {
+      const a = typeof key === "number" ? now.get(key) : null;
+      if (typeof key === "number" && (!a || (t.kind === "input" && a.status !== "input"))) drop(key);
+    }
+    before = now;
+    for (const n of fresh) tell(n);
+  }
+
+  function tell(n) {
+    if (notify === "off") return;
+    const pid = n.a.pid;
+    // Not of the agent whose page is open in front: it shows there.
+    if (P.pid === pid && !document.hidden) return;
+    toast(pid, n.kind, n.title, n.body, () => { location.hash = "#a" + pid; });
+    if (n.kind === "input" && navigator.vibrate && !document.hidden) navigator.vibrate(120);
+  }
+
+  // A notice in the page, one per agent (`key`) at a time, the newest nearest the edge, four at most.
+  function toast(key, kind, title, body, open) {
+    drop(key);
+    const box = $("toasts");
+    // Under the header, whose buttons stay in reach (at the bottom on wide screens).
+    box.style.setProperty("--below", Math.round(document.querySelector(".top").getBoundingClientRect().bottom) + "px");
+    const el = h("div", {class: "toast " + (kind === "guard" ? "lv-alert" : "st-" + kind), role: "status",
+        on: {click: () => { drop(key); if (open) open(); }}},
+      h("i", {class: "lamp", "aria-hidden": "true"}),
+      h("div", {class: "tt"}, h("b", {text: title}), body ? h("span", {text: body}) : null),
+      h("button", {type: "button", class: "x", "aria-label": "Dismiss", on: {click: (e) => { e.stopPropagation(); drop(key); }}}, icon("x")));
+    box.prepend(el);
+    const t = {el, kind, stay: STAY[kind] || 0, timer: 0};
+    up.set(key, t);
+    // It stays while the page is out of sight, so that it is there to read on coming back.
+    if (t.stay && !document.hidden) t.timer = setTimeout(() => drop(key), t.stay);
+    while (up.size > 4) drop(up.keys().next().value);
+  }
+
+  function drop(key) {
+    const t = up.get(key);
+    if (!t) return;
+    clearTimeout(t.timer);
+    t.el.remove();
+    up.delete(key);
+  }
+
+  // Back in sight: the notices that were waiting for it start counting down.
+  function resumeNotices() {
+    for (const [key, t] of up) if (t.stay && !t.timer) t.timer = setTimeout(() => drop(key), t.stay);
+  }
+
+  async function setNotify(id) {
+    if (id === "push" && notify !== "push" && !(await pushOn())) return;
+    if (id !== "push" && notify === "push") await pushOff();
+    notify = id;
+    save("ab-notify", id);
+    synced = id === "push";
+  }
+
+  // ---- Pushes: the server sends the notices to this device, through its browser's push service ----
+
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const standalone = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+  const canPush = () => window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  // Why this device can't turn pushes on from here; null when it can.
+  function pushWhy() {
+    const at = STATE && STATE.push;
+    if (at === "password") return "Needs a password: agent-boards serve password";
+    if (at === "address") return "Needs an address that stays the same: your own domain's tunnel (agent-boards serve tunnel)";
+    if (!canPush()) return isIOS && !standalone() ? "On iPhone and iPad: Share \u2192 Add to Home Screen, then open it from there" : "This browser doesn't take pushes";
+    if (Notification.permission === "denied") return "Blocked for this page in the browser's settings";
+    return null;
+  }
+  // The service worker that shows the pushes.
+  let worker = null;
+  const registration = () => worker || (worker = navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready));
+  // The server's key, which subscriptions are made for.
+  let pushKey = "";
+  async function serverKey() {
+    if (pushKey) return pushKey;
+    const r = await api("/api/push");
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
+    return (pushKey = d.key);
+  }
+  const fromB64url = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  function sameKey(sub, key) {
+    const k = sub.options && sub.options.applicationServerKey;
+    if (!k) return true;
+    const a = new Uint8Array(k), b = fromB64url(key);
+    return a.length === b.length && a.every((x, i) => x === b[i]);
+  }
+  function setPushId(id) {
+    pushId = id;
+    save("ab-push-id", id);
+  }
+
+  // Turns pushes on: asks the browser first, while the tap that chose it still counts, then
+  // subscribes and gives the subscription to the server, which pushes a first notice.
+  async function pushOn() {
+    let allowed = Notification.permission;
+    if (allowed !== "granted") {
+      try { allowed = await Notification.requestPermission(); } catch (e) { allowed = "denied"; }
+    }
+    if (allowed !== "granted") {
+      toast("notify", "note", "Notifications not allowed", "The browser keeps them off for this page; notices stay in the page.");
+      return false;
+    }
+    try {
+      const reg = await registration();
+      const key = await serverKey();
+      let sub = await reg.pushManager.getSubscription();
+      // One made for another key gets nothing: start again.
+      if (sub && !sameKey(sub, key)) { await sub.unsubscribe(); sub = null; }
+      if (!sub) sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: fromB64url(key)});
+      const r = await api("/api/push", {subscription: sub.toJSON(), test: true});
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        await sub.unsubscribe().catch(() => {});
+        throw new Error(d.error || "HTTP " + r.status);
+      }
+      setPushId(d.id);
+      return true;
+    } catch (e) {
+      toast("notify", "failed", "Couldn't turn pushes on", String((e && e.message) || e));
+      return false;
+    }
+  }
+
+  async function pushOff() {
+    setPushId("");
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (!sub) return;
+      await api("/api/push/off", {endpoint: sub.endpoint}).catch(() => {});
+      await sub.unsubscribe();
+    } catch (e) { /* gone already */ }
+  }
+
+  // Pushes stay on from one visit to the next: the server hears of this device again (it
+  // forgets the devices with a new password).
+  let synced = false;
+  async function pushSync() {
+    if (synced || notify !== "push" || !STATE || STATE.push !== "ok" || !canPush()) return;
+    synced = true;
+    try {
+      const reg = await registration();
+      const sub = await reg.pushManager.getSubscription();
+      if (!sub || Notification.permission !== "granted") throw new Error("off");
+      const r = await api("/api/push", {subscription: sub.toJSON()});
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
+      setPushId(d.id);
+      cleared();
+    } catch (e) {
+      notify = "page";
+      save("ab-notify", "page");
+      setPushId("");
+      toast("notify", "note", "Pushes are off on this device", "Turn them on again in Settings.");
+    }
+  }
+
+  // What was pushed shows in the page once it is in front: its notifications go.
+  async function cleared() {
+    if (!worker || document.hidden) return;
+    try { for (const n of await (await worker).getNotifications()) n.close(); } catch (e) { /* none up */ }
+  }
+
+  // ---- A new version: the server was updated since this page came ----
+
+  let version = "";
+  let toldVersion = "";
+  function checkVersion() {
+    const v = STATE && STATE.version;
+    if (!v) return;
+    if (!version) { version = v; return; }
+    if (v === version || v === toldVersion) return;
+    toldVersion = v;
+    toast("version", "update", "agent-boards " + v + " is running", "Tap to reload the page", () => location.reload());
+  }
+
   // ---- Polling ----
 
   function setLive() {
@@ -1378,15 +1648,22 @@ button.chip.on { color: var(--text); border-color: rgba(var(--ink), .28); }
     clearTimeout(pollTimer);
     if (expired) return;
     try {
-      const r = await api("/api/state");
+      // In front, with pushes on, it says it is watching: what changes shows here, so it isn't
+      // pushed to this device too.
+      const watch = notify === "push" && pushId && !document.hidden && document.hasFocus() ? "?watch=" + pushId : "";
+      const r = await api("/api/state" + watch);
       if (r.status === 401) { expire(); return; }
       if (!r.ok) throw new Error("HTTP " + r.status);
       STATE = await r.json();
       lastOk = nowS();
       applyTheme();
       render();
+      notices(STATE.agents || []);
+      checkVersion();
+      pushSync();
     } catch (e) { /* offline: shown by the dot, tried again below */ }
     setLive();
+    // Out of sight it doesn't ask; pushes tell what happens meanwhile.
     if (!document.hidden) pollTimer = setTimeout(poll, every(2));
   }
   // Milliseconds between asks: the server says to ask less often through the tunnel.
@@ -3013,11 +3290,24 @@ button.chip.on { color: var(--text); border-color: rgba(var(--ink), .28); }
       }, 120);
     });
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) { clearTimeout(pollTimer); clearTimeout(P.dtimer); clearTimeout(P.stimer); clearTimeout(P.atimer); P.atimer = 0; clearTimeout(M.timer); return; }
+      if (document.hidden) {
+        clearTimeout(pollTimer);
+        clearTimeout(P.dtimer); clearTimeout(P.stimer); clearTimeout(P.atimer); P.atimer = 0; clearTimeout(M.timer);
+        return;
+      }
+      resumeNotices();
+      cleared();
       poll();
       if (P.pid != null) { loadDetail(); if (P.tab === "term") loadScreen(); }
       if (M.open && M.job && M.job.state === "thinking") pollJob();
     });
+    window.addEventListener("focus", cleared);
+    // A tapped push opens its agent here.
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("message", (e) => {
+        if (e.data && e.data.type === "open" && typeof e.data.hash === "string" && e.data.hash) location.hash = e.data.hash;
+      });
+    }
     try {
       const r = await api("/api/sprites");
       if (r.status === 401) expire();

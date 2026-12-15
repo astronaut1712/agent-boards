@@ -124,8 +124,8 @@ enum Command {
         /// permission prompt, name agents and ask the master. Needs a password
         #[arg(long)]
         send: bool,
-        /// Also reach it from the internet, through a Cloudflare quick tunnel (cloudflared, no
-        /// account; a new address each run). Needs a password
+        /// Also reach it from the internet, through a Cloudflare tunnel: a quick one (cloudflared,
+        /// no account; a new address each run), or your own (`serve tunnel`). Needs a password
         #[arg(long)]
         tunnel: bool,
     },
@@ -261,6 +261,16 @@ enum ServeAction {
         #[arg(long)]
         clear: bool,
     },
+    /// Use a Cloudflare tunnel of your own for --tunnel and the dashboard's `t`, at your domain's
+    /// HOSTNAME, an address that stays the same (pushes need one). Asks for the tunnel's token,
+    /// or reads it from stdin. Without HOSTNAME, says which tunnel is set
+    Tunnel {
+        /// The public hostname the tunnel has in Cloudflare, e.g. agents.example.com
+        hostname: Option<String>,
+        /// Remove it: back to quick tunnels, at a new address each run
+        #[arg(long, conflicts_with = "hostname")]
+        clear: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -291,6 +301,10 @@ fn main() -> Result<()> {
             action: Some(ServeAction::Password { clear }),
             ..
         }) => web::set_password(clear),
+        Some(Command::Serve {
+            action: Some(ServeAction::Tunnel { hostname, clear }),
+            ..
+        }) => web::configure_tunnel(hostname.as_deref(), clear),
         Some(Command::Serve {
             action: None,
             port,

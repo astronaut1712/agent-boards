@@ -18,6 +18,7 @@
 
 mod api;
 mod auth;
+mod push;
 mod tunnel;
 
 use std::collections::{HashMap, VecDeque};
@@ -90,6 +91,8 @@ struct Shared {
     notes: Mutex<VecDeque<String>>,
     /// Set when the server is to stop.
     stopped: AtomicBool,
+    /// Pushes to the devices that turned them on; only with a password.
+    push: Option<push::Push>,
 }
 
 /// How a visitor gets in.
@@ -158,7 +161,31 @@ impl Shared {
             login: matches!(self.gate, Gate::Password(_)),
             master: self.send && self.master.is_some(),
             poll: if req.https() { 4 } else { 2 },
+            push: self.push_here(req),
         }
+    }
+
+    /// Whether a device may turn pushes on from where this request came: `ok`, else what is
+    /// missing. A subscription lives at the page's address, so the address has to stay the
+    /// same: the https address of your own domain's tunnel, or this machine.
+    fn push_here(&self, req: &Request) -> &'static str {
+        if self.push.is_none() {
+            return "password";
+        }
+        let host = req.header("host").unwrap_or("");
+        let name = match host.rsplit_once(':') {
+            Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+            _ => host,
+        };
+        let fixed = if req.https() {
+            // A quick tunnel's address is new each run.
+            !name.to_ascii_lowercase().ends_with(".trycloudflare.com")
+        } else {
+            req.local()
+                && req.header("x-forwarded-proto").is_none()
+                && matches!(name, "127.0.0.1" | "localhost" | "[::1]")
+        };
+        if fixed { "ok" } else { "address" }
     }
 
     fn log(&self, line: String) {
@@ -184,6 +211,17 @@ impl Shared {
             stream,
             theme,
         };
+        // After the snapshot is served: a page that asks from now on sees what is pushed.
+        if let Some(push) = &self.push {
+            push.publish(&snapshot, || {
+                let shared = Arc::downgrade(self);
+                Box::new(move |line| {
+                    if let Some(s) = shared.upgrade() {
+                        s.log(line);
+                    }
+                })
+            });
+        }
         if lock(&self.handoffs).len() == 0 || self.handing.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -263,6 +301,17 @@ pub fn has_password() -> bool {
     auth::load().ok().flatten().is_some()
 }
 
+/// `agent-boards serve tunnel`: sets your own Cloudflare tunnel, says which is set, or removes
+/// it.
+pub fn configure_tunnel(hostname: Option<&str>, clear: bool) -> Result<()> {
+    tunnel::configure(hostname, clear)
+}
+
+/// The hostname of your own tunnel, when one is set.
+pub fn fixed_tunnel() -> Option<String> {
+    tunnel::load_fixed().ok().flatten().map(|f| f.hostname)
+}
+
 /// Where a server gets its snapshots.
 pub enum Feed {
     /// From a collector of its own, this often.
@@ -275,6 +324,8 @@ pub enum Feed {
 pub struct Start {
     pub bind: IpAddr,
     pub port: u16,
+    /// That port or none: your own tunnel sends to the port set in Cloudflare.
+    pub exact: bool,
     pub screen: bool,
     pub send: bool,
     /// Keeps the log for `Server::notes` instead of writing it to stderr, which the dashboard
@@ -300,11 +351,21 @@ pub fn start(cfg: Start) -> Result<Server> {
     if cfg.send && password.is_none() {
         bail!("sending from the page needs a password: set one with `agent-boards serve password`");
     }
+    // Those signed in with this password stay signed in across restarts, and the devices that
+    // turned pushes on with it get them.
+    let sessions = password
+        .as_ref()
+        .map_or_else(auth::Sessions::default, auth::Sessions::load);
+    let push = password.as_ref().map(|p| push::Push::new(p.fingerprint()));
     let gate = match password {
         Some(p) => Gate::Password(p),
         None => Gate::Token(auth::token()?),
     };
-    let listener = bind(cfg.bind, cfg.port)?;
+    let listener = if cfg.exact {
+        bind_exact(cfg.bind, cfg.port)?
+    } else {
+        bind(cfg.bind, cfg.port)?
+    };
     let port = listener.local_addr()?.port();
     // The master answers only where the page may act on what it says.
     let master = match cfg.send {
@@ -323,7 +384,7 @@ pub fn start(cfg: Start) -> Result<Server> {
         screen: cfg.screen,
         send: cfg.send,
         gate,
-        sessions: Mutex::default(),
+        sessions: Mutex::new(sessions),
         login: Mutex::default(),
         typing: Mutex::new(()),
         public_host: Mutex::new(None),
@@ -335,6 +396,7 @@ pub fn start(cfg: Start) -> Result<Server> {
         quiet: cfg.quiet,
         notes: Mutex::default(),
         stopped: AtomicBool::new(false),
+        push,
     });
 
     // One collector in the background; each request serves the latest snapshot.
@@ -446,6 +508,11 @@ impl Server {
         self.tunnel.is_some()
     }
 
+    /// The tunnel is your own, at an address that stays the same.
+    pub fn tunnel_fixed(&self) -> bool {
+        self.tunnel.as_ref().is_some_and(|t| t.fixed)
+    }
+
     /// What opens a tunnel to this server, in the 15 seconds or so that takes: to run in a
     /// thread, and give its tunnel to `set_tunnel`.
     pub fn tunnel_opener(&self) -> Result<impl FnOnce() -> Result<Tunnel> + Send + 'static> {
@@ -507,19 +574,30 @@ pub fn serve(opts: Options, cfg: Serve) -> Result<()> {
     } else {
         IpAddr::V4(Ipv4Addr::UNSPECIFIED)
     });
+    let fixed = match cfg.tunnel {
+        true => tunnel::load_fixed()?,
+        false => None,
+    };
     let mut server = start(Start {
         bind: bind_ip,
         port: cfg.port,
+        exact: fixed.is_some(),
         screen: cfg.screen,
         send: cfg.send,
         quiet: false,
         feed: Feed::Collect(opts, cfg.interval),
     })?;
     if cfg.tunnel {
-        println!(
-            "\nOpening a Cloudflare quick tunnel… (about 15 seconds: its address works only once \
-             Cloudflare has published it)"
-        );
+        match &fixed {
+            Some(f) => println!(
+                "\nOpening your Cloudflare tunnel to https://{}…",
+                f.hostname
+            ),
+            None => println!(
+                "\nOpening a Cloudflare quick tunnel… (about 15 seconds: its address works only \
+                 once Cloudflare has published it)"
+            ),
+        }
         let open = server.tunnel_opener()?;
         server.set_tunnel(Some(open()?));
     }
@@ -527,6 +605,7 @@ pub fn serve(opts: Options, cfg: Serve) -> Result<()> {
     announce(&Announce {
         local: server.local(),
         public: public.as_deref(),
+        fixed: server.tunnel_fixed(),
         bind: bind_ip,
         port: server.port(),
         qr: !cfg.no_qr,
@@ -578,6 +657,30 @@ fn bind(ip: IpAddr, port: u16) -> Result<TcpListener> {
     }
 }
 
+/// Listens on `port` and no other: what your own tunnel sends to.
+fn bind_exact(ip: IpAddr, port: u16) -> Result<TcpListener> {
+    let at = match ip {
+        IpAddr::V4(v4) if v4.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(v6) if v6.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        other => other,
+    };
+    let taken =
+        TcpStream::connect_timeout(&SocketAddr::new(at, port), Duration::from_millis(300)).is_ok();
+    let listener = match taken {
+        true => Err(std::io::Error::new(
+            std::io::ErrorKind::AddrInUse,
+            "something answers there",
+        )),
+        false => TcpListener::bind(SocketAddr::new(ip, port)),
+    };
+    listener.with_context(|| {
+        format!(
+            "port {port} is taken (by the dashboard's web view, or another `agent-boards \
+             serve`?), and your tunnel sends there"
+        )
+    })
+}
+
 /// `host:port`, with IPv6 in brackets.
 fn socket(host: IpAddr, port: u16) -> String {
     match host {
@@ -590,6 +693,8 @@ struct Announce<'a> {
     local: &'a str,
     /// The tunnel's address, with a tunnel.
     public: Option<&'a str>,
+    /// The tunnel is your own, at an address that stays the same.
+    fixed: bool,
     bind: IpAddr,
     port: u16,
     qr: bool,
@@ -653,10 +758,15 @@ fn announce(a: &Announce) {
         println!();
     }
     if a.public.is_some() {
+        let address = if a.fixed {
+            "It is your tunnel's address, the same each run."
+        } else {
+            "The address is new each run."
+        };
         println!(
             "Anyone on the internet who has the address can reach the page; the password keeps \
-             them out.\nCloudflare carries the traffic, so it can see it. The address is new each \
-             run.\nStop the server with Ctrl-C; the tunnel goes with it.\n"
+             them out.\nCloudflare carries the traffic, so it can see it. {address}\nStop the \
+             server with Ctrl-C; the tunnel goes with it.\n"
         );
     } else if a.bind.is_loopback() {
         println!("Only this machine can reach it. Stop the server with Ctrl-C.\n");
@@ -830,6 +940,10 @@ fn route(req: &Request, shared: &Shared) -> Resp {
     if path == "/favicon.ico" {
         return Resp::new(204, "text/plain", Vec::new());
     }
+    // What a browser fetches on its own, without the token or the cookie: nothing secret.
+    if !post && let Some(resp) = asset(path) {
+        return resp;
+    }
     if post && path == "/login" {
         return login(req, shared);
     }
@@ -856,14 +970,24 @@ fn route(req: &Request, shared: &Shared) -> Resp {
     match path {
         "/" | "/index.html" if !post => Resp::new(200, "text/html; charset=utf-8", PAGE.into()),
         "/agents.json" if !post => Resp::json(200, lock(&shared.latest).stream.clone()),
-        "/api/state" if !post => Resp::json(
-            200,
-            api::state(
-                shared.snapshot().as_deref(),
-                shared.caps(req),
-                shared.theme(),
-            ),
-        ),
+        "/api/state" if !post => {
+            // A page that watches is told what changes here instead of by push; told so before
+            // it gets the snapshot, so nothing slips between.
+            if let (Some(push), Some(id)) = (&shared.push, query_value(&req.query, "watch")) {
+                push.watched(id);
+            }
+            Resp::json(
+                200,
+                api::state(
+                    shared.snapshot().as_deref(),
+                    shared.caps(req),
+                    shared.theme(),
+                ),
+            )
+        }
+        "/api/push" if post => push_on(req, shared),
+        "/api/push" => push_key(req, shared),
+        "/api/push/off" if post => push_off(req, shared),
         "/api/sprites" if !post => Resp::json(200, shared.sprites.clone()),
         "/api/master" if post => ask_master(req, shared),
         "/api/master" => master_chat(shared),
@@ -1411,6 +1535,133 @@ fn send_steps(req: &Request, shared: &Shared, id: u64) -> Resp {
     Resp::json(200, body)
 }
 
+/// What turning pushes on needs, from where the request came: a password, a fixed address, and
+/// the page itself asking.
+fn may_push<'a>(req: &Request, shared: &'a Shared) -> Result<&'a push::Push, Resp> {
+    let Some(push) = shared.push.as_ref() else {
+        return Err(Resp::json(
+            403,
+            api::error("pushes need a password: set one with `agent-boards serve password`"),
+        ));
+    };
+    if shared.push_here(req) != "ok" {
+        return Err(Resp::json(
+            403,
+            api::error(
+                "pushes need an address that stays the same: your own domain's tunnel (see \
+                 `agent-boards serve tunnel`), or this machine",
+            ),
+        ));
+    }
+    if !from_page(req, shared) {
+        return Err(Resp::json(
+            403,
+            api::error("refused: it didn't come from the page"),
+        ));
+    }
+    Ok(push)
+}
+
+/// `/api/push`: the server's key, for the browser to subscribe with.
+fn push_key(req: &Request, shared: &Shared) -> Resp {
+    let push = match may_push(req, shared) {
+        Ok(push) => push,
+        Err(no) => return no,
+    };
+    match push.key() {
+        Ok(key) => Resp::json(200, serde_json::json!({ "key": key }).to_string()),
+        Err(e) => Resp::json(500, api::error(&format!("{e:#}"))),
+    }
+}
+
+/// `POST /api/push` with `{"subscription": …, "test": true}`: pushes to this device from now on;
+/// with `test`, pushes it a first notice and says whether its push service took it.
+fn push_on(req: &Request, shared: &Shared) -> Resp {
+    #[derive(Deserialize)]
+    struct On {
+        subscription: push::Subscription,
+        #[serde(default)]
+        test: bool,
+    }
+    let push = match may_push(req, shared) {
+        Ok(push) => push,
+        Err(no) => return no,
+    };
+    let Ok(On { subscription, test }) = serde_json::from_slice(&req.body) else {
+        return Resp::json(
+            400,
+            api::error("expected {\"subscription\": {\"endpoint\": …, \"keys\": …}}"),
+        );
+    };
+    let (id, service, new) = match push.add(&subscription) {
+        Ok(added) => added,
+        Err(e) => return Resp::json(400, api::error(&format!("{e:#}"))),
+    };
+    if test && let Err(e) = push.test(&id) {
+        let _ = push.remove(&subscription.endpoint);
+        shared.log(format!(
+            "web: couldn't turn pushes on for a device ({service}): {e:#}"
+        ));
+        return Resp::json(502, api::error(&format!("{e:#}")));
+    }
+    if new {
+        shared.log(format!(
+            "web: pushes on for a device ({service}) from {}",
+            req.client()
+        ));
+    }
+    Resp::json(200, serde_json::json!({ "id": id }).to_string())
+}
+
+/// `POST /api/push/off` with `{"endpoint": …}`: no more pushes to that device.
+fn push_off(req: &Request, shared: &Shared) -> Resp {
+    #[derive(Deserialize)]
+    struct Off {
+        endpoint: String,
+    }
+    let Some(push) = shared.push.as_ref() else {
+        return Resp::json(404, api::error("pushes need a password"));
+    };
+    if !from_page(req, shared) {
+        return Resp::json(403, api::error("refused: it didn't come from the page"));
+    }
+    let Ok(Off { endpoint }) = serde_json::from_slice(&req.body) else {
+        return Resp::json(400, api::error("expected {\"endpoint\": \"…\"}"));
+    };
+    match push.remove(&endpoint) {
+        Ok(Some(service)) => {
+            shared.log(format!(
+                "web: pushes off for a device ({service}) from {}",
+                req.client()
+            ));
+            Resp::json(200, String::from("{\"ok\":true}"))
+        }
+        Ok(None) => Resp::json(200, String::from("{\"ok\":true}")),
+        Err(e) => Resp::json(500, api::error(&format!("{e:#}"))),
+    }
+}
+
+/// The service worker, the app's manifest and its icons: what a browser fetches by itself.
+fn asset(path: &str) -> Option<Resp> {
+    Some(match path {
+        "/sw.js" => Resp::new(
+            200,
+            "text/javascript; charset=utf-8",
+            SW.replace("__VERSION__", VERSION).into_bytes(),
+        ),
+        "/manifest.webmanifest" => Resp::new(
+            200,
+            "application/manifest+json",
+            MANIFEST.as_bytes().to_vec(),
+        ),
+        "/icon-192.png" => Resp::new(200, "image/png", ICON_192.to_vec()),
+        "/icon-512.png" => Resp::new(200, "image/png", ICON_512.to_vec()),
+        "/apple-touch-icon.png" => Resp::new(200, "image/png", TOUCH_ICON.to_vec()),
+        "/badge.png" => Resp::new(200, "image/png", BADGE.to_vec()),
+        _ => return None,
+    })
+}
+
 /// Types a prompt into the agent's terminal and presses Enter, unless it is busy.
 fn send_prompt(req: &Request, shared: &Shared, agent: &Agent) -> Resp {
     #[derive(Deserialize)]
@@ -1591,8 +1842,8 @@ fn reply(stream: &mut TcpStream, resp: Resp) -> std::io::Result<()> {
          x-frame-options: DENY\r\n\
          referrer-policy: no-referrer\r\n\
          content-security-policy: default-src 'none'; style-src 'unsafe-inline'; \
-         script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; \
-         frame-ancestors 'none'\r\n\
+         script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; manifest-src 'self'; \
+         worker-src 'self'; form-action 'self'; frame-ancestors 'none'\r\n\
          connection: close\r\n",
         resp.status,
         resp.content_type,
@@ -1674,3 +1925,29 @@ fn qr(url: &str) -> Option<String> {
 const PAGE: &str = include_str!("web/page.html");
 /// The sign-in form, shown instead of the page until the password is given.
 const LOGIN: &str = include_str!("web/login.html");
+/// The service worker, which shows the pushes; `__VERSION__` in it becomes this version, so
+/// that browsers take the new one when agent-boards changes.
+const SW: &str = include_str!("web/sw.js");
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The app's icons: the logo's pixel bot (page.html) in the default theme's accents, a cell to
+/// 6 pixels (18 in the largest), within the middle 80% that a round mask keeps; and the badge
+/// Android shows in its status bar, white on clear.
+const ICON_192: &[u8] = include_bytes!("web/icon-192.png");
+const ICON_512: &[u8] = include_bytes!("web/icon-512.png");
+const TOUCH_ICON: &[u8] = include_bytes!("web/apple-touch-icon.png");
+const BADGE: &[u8] = include_bytes!("web/badge.png");
+/// What a phone needs to add the page to its Home Screen as an app (where iOS takes pushes).
+const MANIFEST: &str = r##"{
+  "name": "agent-boards",
+  "short_name": "agent-boards",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b0d14",
+  "theme_color": "#0b0d14",
+  "icons": [
+    {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+}
+"##;

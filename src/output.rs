@@ -70,22 +70,32 @@ struct StreamFinding<'a> {
     count: u32,
 }
 
-pub(crate) fn stream_agent(a: &Agent) -> StreamAgent<'_> {
+/// What an agent is doing or waiting on, in one line with secrets masked: the stream's
+/// `what`, and the body of a push about it.
+pub(crate) fn what(a: &Agent) -> Option<String> {
+    what_of(a, view::doing(a).as_ref())
+}
+
+fn what_of(a: &Agent, doing: Option<&Doing>) -> Option<String> {
     let line = |s: &str| util::one_line(s, 160);
+    match doing {
+        Some(Doing::Tool { arg, .. }) => arg.as_deref().map(line),
+        Some(Doing::Thinking) => a.title().map(line),
+        None => Some(util::truncate(&view::activity_cell(a), 160)),
+    }
+    .filter(|w| !w.is_empty())
+}
+
+pub(crate) fn stream_agent(a: &Agent) -> StreamAgent<'_> {
     let doing = view::doing(a);
-    let (kind, tool, tool_kind, what) = match &doing {
-        Some(Doing::Tool { kind, name, arg }) => (
-            Some("tool"),
-            Some(name.clone()),
-            Some(kind.name()),
-            arg.as_deref().map(line),
-        ),
-        Some(Doing::Thinking) => (Some("thinking"), None, None, a.title().map(line)),
-        None => {
-            let text = view::activity_cell(a);
-            (None, None, None, Some(util::truncate(&text, 160)))
+    let (kind, tool, tool_kind) = match &doing {
+        Some(Doing::Tool { kind, name, .. }) => {
+            (Some("tool"), Some(name.clone()), Some(kind.name()))
         }
+        Some(Doing::Thinking) => (Some("thinking"), None, None),
+        None => (None, None, None),
     };
+    let what = what_of(a, doing.as_ref());
     let s = a.session.as_ref();
     let since = view::since(a);
     StreamAgent {
@@ -98,7 +108,7 @@ pub(crate) fn stream_agent(a: &Agent) -> StreamAgent<'_> {
         doing: kind,
         tool,
         tool_kind,
-        what: what.filter(|w| !w.is_empty()),
+        what,
         since: since.map(|t| t.timestamp()),
         subagents: s.map_or(0, |s| s.running_subagents().count()),
         editor: a.editor.as_ref().map(|e| e.name.as_str()),

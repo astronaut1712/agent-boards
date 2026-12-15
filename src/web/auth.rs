@@ -3,18 +3,19 @@
 //!
 //! The password is kept as a salted PBKDF2-SHA256 hash in `~/.config/agent-boards/web.json`,
 //! set with `agent-boards serve password`. Signing in gives the browser a random session id in
-//! an HttpOnly cookie. Sessions live in memory, so they end when the server stops. Wrong
+//! an HttpOnly cookie. Sessions are kept in `web-sessions.json` next to it, as hashes of their
+//! ids, so a restart keeps browsers signed in; a new password signs them all out. Wrong
 //! passwords are slowed down, and after a few in a row signing in is refused for a while,
 //! whoever tries.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 use crate::jira;
 use crate::util;
@@ -67,6 +68,13 @@ impl Password {
             salt: hex(&salt),
             hash: hex(&derive(password, &salt, ROUNDS)),
         })
+    }
+
+    /// A short digest of the hash, which changes with the password: what the browsers and
+    /// devices signed in with it are kept under.
+    pub fn fingerprint(&self) -> String {
+        let digest = Sha256::digest(format!("{}:{}", self.salt, self.hash).as_bytes());
+        hex(&digest[..8])
     }
 
     pub fn verify(&self, password: &str) -> bool {
@@ -153,7 +161,7 @@ pub fn ask_new() -> Result<String> {
 }
 
 /// Reads a line from the terminal without echoing it.
-fn ask(prompt: &str) -> Result<String> {
+pub(super) fn ask(prompt: &str) -> Result<String> {
     use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
     use ratatui::crossterm::terminal;
     eprint!("{prompt}");
@@ -191,47 +199,170 @@ fn ask(prompt: &str) -> Result<String> {
 /// The browsers signed in, and when each was last seen.
 #[derive(Default)]
 pub struct Sessions {
-    seen: HashMap<String, Instant>,
+    /// By the SHA-256 of their id: when each was last seen, and when that was last saved, in
+    /// Unix seconds.
+    seen: HashMap<String, (i64, i64)>,
+    /// Those closed or let go here: never saved again, whatever another server saved meanwhile.
+    gone: HashSet<String>,
+    /// The fingerprint of the password they signed in with; without one they aren't saved.
+    password: Option<String>,
+}
+
+/// `~/.config/agent-boards/web-sessions.json`.
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    /// `Password::fingerprint` of the password they signed in with.
+    password: String,
+    /// The SHA-256 of each session's id, and when it was last seen, in Unix seconds.
+    sessions: BTreeMap<String, i64>,
+}
+
+/// A session's last visit is saved again at most this often, in seconds.
+const SAVE_SEEN: i64 = 3600;
+
+fn sessions_path() -> PathBuf {
+    jira::config_dir().join("web-sessions.json")
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+fn idle() -> i64 {
+    SESSION_IDLE.as_secs() as i64
+}
+
+/// What the cookie holds stays out of the file: only its digest is kept.
+fn digest(id: &str) -> String {
+    hex(&Sha256::digest(id.as_bytes()))
 }
 
 impl Sessions {
+    /// The sessions saved for this password that are still alive.
+    pub fn load(password: &Password) -> Sessions {
+        let password = password.fingerprint();
+        let now = now();
+        let seen = read_saved()
+            .filter(|s| s.password == password)
+            .map(|s| {
+                s.sessions
+                    .into_iter()
+                    .filter(|(_, at)| now - at < idle())
+                    .map(|(key, at)| (key, (at, at)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Sessions {
+            seen,
+            gone: HashSet::new(),
+            password: Some(password),
+        }
+    }
+
     /// A new session; the least recently seen goes when there are too many.
     pub fn open(&mut self) -> Result<String> {
-        self.seen.retain(|_, at| at.elapsed() < SESSION_IDLE);
+        let now = now();
+        let expired: Vec<String> = self
+            .seen
+            .iter()
+            .filter(|(_, (at, _))| now - at >= idle())
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in expired {
+            self.seen.remove(&key);
+        }
         while self.seen.len() >= MAX_SESSIONS {
             let oldest = self
                 .seen
                 .iter()
-                .min_by_key(|(_, at)| **at)
-                .map(|(id, _)| id.clone());
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(key, _)| key.clone());
             match oldest {
-                Some(id) => self.seen.remove(&id),
+                Some(key) => {
+                    self.seen.remove(&key);
+                    self.gone.insert(key);
+                }
                 None => break,
             };
         }
         let id = hex(&random(32)?);
-        self.seen.insert(id.clone(), Instant::now());
+        self.seen.insert(digest(&id), (now, 0));
+        self.save();
         Ok(id)
     }
 
     /// Whether `id` is a live session. A visit keeps it alive.
     pub fn touch(&mut self, id: &str) -> bool {
-        match self.seen.get_mut(id) {
-            Some(at) if at.elapsed() < SESSION_IDLE => {
-                *at = Instant::now();
-                true
+        let key = digest(id);
+        let now = now();
+        let stale = match self.seen.get_mut(&key) {
+            Some((at, saved)) if now - *at < idle() => {
+                *at = now;
+                now - *saved >= SAVE_SEEN
             }
             Some(_) => {
-                self.seen.remove(id);
-                false
+                self.seen.remove(&key);
+                return false;
             }
-            None => false,
+            None => return false,
+        };
+        if stale {
+            self.save();
         }
+        true
     }
 
     pub fn close(&mut self, id: &str) {
-        self.seen.remove(id);
+        let key = digest(id);
+        self.seen.remove(&key);
+        self.gone.insert(key);
+        self.save();
     }
+
+    /// Saves them with those another server (the dashboard's, say) saved, if it has the same
+    /// password. A session that can't be saved just won't outlive the server.
+    fn save(&mut self) {
+        let Some(password) = &self.password else {
+            return;
+        };
+        let now = now();
+        let mut sessions = read_saved()
+            .filter(|s| &s.password == password)
+            .map(|s| s.sessions)
+            .unwrap_or_default();
+        for (key, (at, _)) in &self.seen {
+            let kept = sessions.entry(key.clone()).or_insert(*at);
+            *kept = (*kept).max(*at);
+        }
+        sessions.retain(|key, at| now - *at < idle() && !self.gone.contains(key));
+        while sessions.len() > MAX_SESSIONS {
+            let oldest = sessions
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(key, _)| key.clone());
+            match oldest {
+                Some(key) => sessions.remove(&key),
+                None => break,
+            };
+        }
+        let saved = Saved {
+            password: password.clone(),
+            sessions,
+        };
+        let Ok(text) = serde_json::to_string_pretty(&saved) else {
+            return;
+        };
+        if util::write_private(&sessions_path(), (text + "\n").as_bytes()).is_ok() {
+            for (_, saved) in self.seen.values_mut() {
+                *saved = now;
+            }
+        }
+    }
+}
+
+fn read_saved() -> Option<Saved> {
+    let text = std::fs::read_to_string(sessions_path()).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 /// Counts wrong passwords, whoever sends them.

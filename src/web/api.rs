@@ -38,6 +38,8 @@ const TERM_BG: Rgb = Rgb(7, 8, 13);
 
 #[derive(Serialize)]
 struct State<'a> {
+    /// The server's agent-boards version: a page from another one offers to reload.
+    version: &'static str,
     /// When the snapshot was taken, in Unix seconds; 0 before the first one.
     at: i64,
     #[serde(flatten)]
@@ -61,6 +63,9 @@ pub struct Caps {
     /// How often the page asks again, in seconds: less often through the tunnel, where the
     /// phone is likely on mobile data.
     pub poll: u32,
+    /// Whether this device may turn pushes on from here: `ok`, else what is missing
+    /// (`password`, or `address`: one that stays the same).
+    pub push: &'static str,
 }
 
 /// An agent on the page: the stream's shape, and what the cards and the graph show besides.
@@ -133,6 +138,7 @@ fn sub(s: &SubAgent) -> Sub<'_> {
 pub fn state(snapshot: Option<&Snapshot>, caps: Caps, theme: Theme) -> String {
     let Some(snapshot) = snapshot else {
         return json(&State {
+            version: env!("CARGO_PKG_VERSION"),
             at: 0,
             caps,
             theme,
@@ -142,6 +148,7 @@ pub fn state(snapshot: Option<&Snapshot>, caps: Caps, theme: Theme) -> String {
     let mut agents: Vec<&Agent> = snapshot.agents.iter().collect();
     view::sort(&mut agents, Sort::Attention);
     json(&State {
+        version: env!("CARGO_PKG_VERSION"),
         at: snapshot.taken_at.timestamp(),
         caps,
         theme,

@@ -6,10 +6,13 @@ description = "Terminal dashboard that monitors running AI coding agents (Claude
 license = "MIT"
 
 [dependencies]
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 anyhow = "1.0.105"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std", "serde"] }
 clap = { version = "4.6.10", features = ["derive"] }
 dirs = "7.0.0"
+hmac = "0.13"
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "std"] }
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 portable-pty = "0.9.0"
 qrcode = { version = "0.15.0", default-features = false, features = ["std"] }

@@ -37,12 +37,19 @@ pub enum Outcome {
     Help,
 }
 
+/// A tunnel being opened in the background: since when, whether it is your own, and what it
+/// comes to.
+struct Opening {
+    since: Instant,
+    fixed: bool,
+    done: Receiver<Result<web::Tunnel, String>>,
+}
+
 pub struct Web {
     server: web::Server,
     /// The panel with the QR code is up.
     pub shown: bool,
-    /// A tunnel being opened in the background, since then.
-    opening: Option<(Instant, Receiver<Result<web::Tunnel, String>>)>,
+    opening: Option<Opening>,
     error: Option<String>,
 }
 
@@ -53,6 +60,7 @@ impl Web {
         let server = web::start(web::Start {
             bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             port: PORT,
+            exact: false,
             // Without a password the token in the link is all that keeps others out: the page
             // only reads then, and shows no terminals.
             screen: password,
@@ -96,8 +104,8 @@ impl Web {
                 (n, bad)
             })
             .collect();
-        if let Some((_, rx)) = &self.opening {
-            match rx.try_recv() {
+        if let Some(opening) = &self.opening {
+            match opening.done.try_recv() {
                 Ok(Ok(tunnel)) => {
                     self.opening = None;
                     self.server.set_tunnel(Some(tunnel));
@@ -171,11 +179,16 @@ impl Web {
                 return Outcome::Say(format!("{e:#}"), true);
             }
         };
+        let fixed = web::fixed_tunnel().is_some();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             let _ = tx.send(open().map_err(|e| format!("{e:#}")));
         });
-        self.opening = Some((Instant::now(), rx));
+        self.opening = Some(Opening {
+            since: Instant::now(),
+            fixed,
+            done: rx,
+        });
         Outcome::Stay
     }
 
@@ -257,11 +270,17 @@ impl Web {
         }
         lines.push(Vec::new());
         match (&self.opening, &public) {
-            (Some((since, _)), _) => lines.push(vec![(
+            (Some(opening), _) => lines.push(vec![(
                 format!(
-                    "{} opening a Cloudflare tunnel · {}s (about 15)",
+                    "{} opening {} · {}s{}",
                     board::spinner(t),
-                    since.elapsed().as_secs()
+                    if opening.fixed {
+                        "your Cloudflare tunnel"
+                    } else {
+                        "a Cloudflare tunnel"
+                    },
+                    opening.since.elapsed().as_secs(),
+                    if opening.fixed { "" } else { " (about 15)" }
                 ),
                 mark,
             )]),
@@ -322,9 +341,9 @@ impl Web {
             height,
         );
         let hint = if self.server.password() {
-            " t tunnel · c copy link · o open here · x stop · h help · esc hide "
+            " t tunnel · c copy link · o open here · x stop · ? help · esc hide "
         } else {
-            " c copy link · o open here · x stop · h help · esc hide "
+            " c copy link · o open here · x stop · ? help · esc hide "
         };
         let block = Block::bordered()
             .border_type(BorderType::Rounded)

@@ -25,7 +25,8 @@ agent CLIs as processes. Besides watching, it can:
 - watch the agents from a phone: `serve` (or `w` in the dashboard) starts a web view, as
   cards, a board, an office, a graph or a timeline, with each agent's session a tap away, and
   shows a QR code to open it; with a password it can also send prompts, answer permission
-  prompts, name agents, ask the master and be reached from the internet through a tunnel
+  prompts, name agents, ask the master, be reached from the internet through a tunnel and
+  push notices to a phone, even locked
 
 It installs with Homebrew or npm: `brew install astronaut1712/tap/agent-boards`, or
 `npx agent-boards` to try it (see [Install](#install)).
@@ -979,13 +980,14 @@ name; `--project` takes a key, or `all`.
 Scan it with a phone on the same network (the same Wi-Fi, or a VPN like Tailscale) and it
 shows the running agents, refreshed every couple of seconds, each with an animated avatar
 whose face follows its status (busy at work, wide-eyed when it needs you, asleep when idle).
-The palette button at the top picks the look. The theme is the dashboard's (`c` there, see
-[Board](#board)) and changes when it does, unless you give the browser one of its own; an
-agent's terminal keeps its own colors in any of them. The avatars come in sets: **Bots** (the
-default), **Blobs**, **Critters** (a fox for Claude Code, a cat for Codex, Kiro's ghost, a
-bunny for Gemini, an owl for Antigravity, a bear for the others) or the dashboard's **Pixel**
-mascots. The browser remembers both choices. The buttons at the top lay the agents out five
-ways, and the browser remembers that too:
+The settings button at the top picks how the page tells you things (see below), the theme and
+the avatars, and reloads the page (an app on a phone's Home Screen has no reload button of its
+own). The theme is the dashboard's (`c` there, see [Board](#board)) and changes when it
+does, unless you give the browser one of its own; an agent's terminal keeps its own colors in
+any of them. The avatars come in sets: **Bots** (the default), **Blobs**, **Critters** (a fox
+for Claude Code, a cat for Codex, Kiro's ghost, a bunny for Gemini, an owl for Antigravity, a
+bear for the others) or the dashboard's **Pixel** mascots. The browser remembers each choice.
+The buttons at the top lay the agents out five ways, and the browser remembers that too:
 
 - **cards**: each agent with its status, what it is doing (the tool and its argument, or
   thinking), its sub-agents, branch, model, context use and what the guard flagged
@@ -1001,6 +1003,14 @@ ways, and the browser remembers that too:
 
 In any of them:
 
+- **notices**: when an agent needs you, finishes its turn or fails, or the guard raises an
+  alert, a notice says so, as the notch does: under the header on a phone, at the bottom
+  right on a wider screen. A tap opens the agent's page; one that needs you stays until it
+  no longer does, the others go after a few seconds (or once you are back, if the page was
+  out of sight). In the settings they can also be pushed to the phone, even while the page
+  is closed or the phone locked (see [Push notifications](#push-notifications)), or be off.
+  When the server comes back with a new version of agent-boards, a notice offers to reload
+  the page
 - **tap an agent** to open its page: what it is doing now, the session's title, last prompt
   and last reply, model and context, permission modes, its sub-agents, everything the guard
   flagged, its processes and command line. With `--screen`, a second tab shows its terminal
@@ -1036,6 +1046,7 @@ agent-boards serve --no-qr         # just print the link
 agent-boards serve password        # set the password the page asks for (--clear removes it)
 agent-boards serve --send          # let the page send, answer, name and ask (needs the password)
 agent-boards serve --tunnel        # also from the internet (needs the password)
+agent-boards serve tunnel agents.example.com   # --tunnel at your domain (--clear removes it)
 agent-boards serve --tunnel --send --screen   # all of it, from anywhere
 ```
 
@@ -1052,20 +1063,77 @@ Without a password, the QR's link carries a random token, new each run, and whoe
 link gets in. `agent-boards serve password` asks for a password (10 characters or more, not
 shown as you type) and keeps only a salted PBKDF2-SHA256 hash of it, in
 `~/.config/agent-boards/web.json`, readable by you only. From the server's next start the
-page asks for it, and the link has no token. Signing in lasts 7 days, until you sign out (the
-button at the top right), or until the server stops. After 5 wrong passwords in 10 minutes,
-signing in is refused for a while, whoever tries. `--send` and `--tunnel` need the password,
-so that a link seen on your screen isn't enough to type into your agents.
+page asks for it, and the link has no token. Signing in lasts until you sign out (the button
+at the top right) or stay away for 7 days, and a restart keeps it: only a hash of each
+session is kept, in `~/.config/agent-boards/web-sessions.json`. A new password signs everyone
+out. After 5 wrong passwords in 10 minutes, signing in is refused for a while, whoever tries.
+`--send` and `--tunnel` need the password, so that a link seen on your screen isn't enough to
+type into your agents.
 
 ### From the internet
 
-`--tunnel` opens a Cloudflare quick tunnel with `cloudflared` (`brew install cloudflared`; no
-account needed), then prints its `https://….trycloudflare.com` address and a QR code for it.
-The address is new each run, so scan the QR before you leave. The server then listens on
-`127.0.0.1` only, and the tunnel stops with it. Over the tunnel the cookie is HTTPS-only, and
-the page asks for updates every 4 seconds instead of 2, to spare a phone's mobile data. Keep
-in mind that Cloudflare carries the traffic and can see it, and that quick tunnels are meant
-for this kind of personal use, not for running a service.
+`--tunnel` opens a Cloudflare tunnel with `cloudflared` (`brew install cloudflared`), then
+prints its `https://` address and a QR code for it. The server then listens on `127.0.0.1`
+only, and the tunnel stops with it. Over the tunnel the cookie is HTTPS-only, and the page
+asks for updates every 4 seconds instead of 2, to spare a phone's mobile data. Keep in mind
+that Cloudflare carries the traffic and can see it.
+
+Unless you set a tunnel of your own, it is a quick tunnel: no account needed, at a new
+`https://….trycloudflare.com` address each run, so scan the QR before you leave. Quick
+tunnels are meant for this kind of personal use, not for running a service, and as their
+address changes, the page doesn't offer pushes through them.
+
+With a domain on Cloudflare, a tunnel of your own keeps the same address, so a phone keeps
+the page on its Home Screen, signed in, with its pushes, from one run to the next:
+
+1. In Cloudflare's dashboard (Zero Trust → Networks → Tunnels), create a tunnel of the
+   cloudflared kind. Where it shows how to install a connector, copy the command
+   (`cloudflared service install eyJ…`); there is no need to run it.
+2. Give the tunnel a public hostname, `agents.example.com` say, with the service `HTTP` and
+   `127.0.0.1:8787`: the port agent-boards serves on (8787, unless you give `--port`).
+3. Run `agent-boards serve tunnel agents.example.com` and paste the command, or just its
+   token, when it asks (or pipe it in). The token is kept in
+   `~/.config/agent-boards/tunnel.json`, readable by you only, and cloudflared gets it in its
+   environment, never on its command line.
+
+From then on `--tunnel`, and `t` in the dashboard's web view, open that tunnel. Once it is
+up, agent-boards checks that the address reaches it, and says so if not (the service's port
+is wrong, say). `serve --tunnel` then stops if its port is taken, rather than take the next
+one, which the tunnel wouldn't reach. `agent-boards serve tunnel` says which tunnel is set,
+and `--clear` goes back to quick tunnels. A tunnel you keep running yourself (installed
+with `cloudflared service install`, say) works too: serve without `--tunnel`, on the port
+its hostname points to.
+
+### Push notifications
+
+The page's notices can also reach a phone or a computer while the page is closed or the
+phone locked: in the settings, choose **Push to this device**. The browser asks to allow
+notifications, then the server pushes a first one to say it works. From then on it pushes
+each notice the page would show (an agent needs you, finished its turn or failed; the guard
+raised an alert): one notification per agent, which its next one replaces, and a tap opens
+the agent. While the page is in front on that device, it shows them itself instead.
+
+It needs:
+
+- the password (`agent-boards serve password`)
+- an address that stays the same, as a browser keeps a subscription for the address it was
+  made at: your own tunnel (see [From the internet](#from-the-internet)), or the page opened
+  on this machine
+- on an iPhone or iPad (iOS 16.4 or later), the page added to the Home Screen (Share → Add
+  to Home Screen) and opened from there, where you sign in once more. Android and computers
+  take pushes in a browser tab
+- the server running: `agent-boards serve`, or the dashboard's web view (`w`, which keeps
+  serving after `esc`)
+
+Pushes go through the push service of the device's browser (Google's for Chrome, Apple's for
+Safari, Mozilla's for Firefox), encrypted for that browser alone (RFC 8291), so the service
+can't read them, and signed with a key the server makes (VAPID). No account is needed
+anywhere. The key and the devices are kept in `~/.config/agent-boards/push.json`, readable
+by you only, and `curl` sends each push with the address and the key on its stdin, not on
+its command line. The server pushes only to the push services of the major browsers. Another
+setting in the menu turns pushes off for that device, a device whose browser dropped them is
+forgotten at its next push, and a new password stops pushes to every device: change it if a
+phone is lost.
 
 ### What it shows, and who can reach it
 
@@ -1080,8 +1148,9 @@ to the master, are logged by length and agent, never their text.
 By default it binds every interface so a phone can reach it, so **anyone who can reach this
 machine on that port can try to get in**: with the link's token, or the password. Share the
 QR only with yourself; a page left open from an earlier run says it is out of date. Bind to
-`127.0.0.1` to keep it to this machine. Stop the server with Ctrl-C. It keeps the data in
-memory only.
+`127.0.0.1` to keep it to this machine. Stop the server with Ctrl-C. What it shows stays in
+memory; on disk, readable by you only, are just the password's hash, the sessions' hashes
+and, once pushes are on, the push key and devices.
 
 ## Notch (macOS)
 
